@@ -21,6 +21,7 @@ import { StandScene, type SimEventBubble } from './components/StandScene';
 import { UsernameModal } from './components/UsernameModal';
 import {
   evaluateRecipeScore,
+  getWeatherDemandForMode,
   LOCATIONS,
   rollDailyNews,
   rollWeather,
@@ -28,6 +29,7 @@ import {
   type DailyNews,
   type Ingredients,
   type Recipe,
+  type ServeMode,
   type WeatherInfo,
 } from './data/gameData';
 import { supabase, supabaseLemonade } from './lib/supabase';
@@ -69,7 +71,7 @@ const DEFAULT_SAVE: SaveState = {
   popularity: 15,
   locationId: 'suburb',
   ingredients: { coffee: 12, milk: 12, sugar: 16, cups: 20 },
-  recipe: { coffee: 2, milk: 2, sugar: 2 },
+  recipe: { mode: 'cold', coffee: 2, milk: 2, sugar: 2 },
   pricePerCup: 12,
   upgrades: [],
   totalCupsSold: 0,
@@ -115,9 +117,16 @@ export function App() {
     [save.locationId]
   );
 
+  const serveMode: ServeMode = save.recipe.mode ?? 'cold';
+
   const recipeEval = useMemo(
-    () => evaluateRecipeScore(save.recipe, weather),
-    [save.recipe, weather]
+    () => evaluateRecipeScore(save.recipe),
+    [save.recipe]
+  );
+
+  const weatherDemand = useMemo(
+    () => getWeatherDemandForMode(weather, serveMode),
+    [weather, serveMode]
   );
 
   const maxCupsPossible = useMemo(() => {
@@ -309,8 +318,11 @@ export function App() {
     let workingBalance = save.beansBalance - rentPaid;
     const workingIng = { ...save.ingredients };
 
+    const modeDemand = getWeatherDemandForMode(weather, serveMode);
     const weatherFactor =
-      weather.id === 'rainy' && activeLocation.rainResistant ? 1.45 : weather.demandMultiplier;
+      weather.id === 'rainy' && activeLocation.rainResistant
+        ? Math.max(modeDemand, 0.95)
+        : modeDemand;
     const newsBoost =
       news.targetLocationId === activeLocation.id && news.trafficBoost ? news.trafficBoost : 1;
     const promoBoost = save.upgrades.includes('promo') ? 1.25 : 1;
@@ -444,7 +456,11 @@ export function App() {
             if (step % 3 === 0) {
               setBubbles((b) => [
                 ...b.slice(-2),
-                { id: bubbleId++, text: `☕ +${save.pricePerCup} BEANS`, positive: true },
+                {
+                  id: bubbleId++,
+                  text: `${serveMode === 'hot' ? '☕' : '🧊'} +${save.pricePerCup} BEANS`,
+                  positive: true,
+                },
               ]);
             }
           }
@@ -542,6 +558,7 @@ export function App() {
         <StandScene
           weatherId={weather.id}
           locationId={save.locationId}
+          serveMode={serveMode}
           upgrades={save.upgrades}
           isSelling={phase === 'selling'}
           progress={simProgress}
@@ -679,8 +696,60 @@ export function App() {
 
               {prepTab === 'recipe' && (
                 <div className="mx-auto max-w-md space-y-3">
+                  {/* Hot vs Cold Mode Selector */}
+                  <div className="rounded-2xl border border-white/10 bg-white/5 p-3">
+                    <div className="mb-2 flex items-center justify-between text-xs">
+                      <span className="font-bold text-white">Sajian Menu Hari Ini</span>
+                      <span
+                        className={`font-semibold ${
+                          weatherDemand >= 1.15
+                            ? 'text-emerald-300'
+                            : weatherDemand < 0.8
+                              ? 'text-rose-300'
+                              : 'text-amber-300'
+                        }`}
+                      >
+                        Minat ({weather.label}): {Math.round(weatherDemand * 100)}%
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        onClick={() =>
+                          setSave((s) => ({ ...s, recipe: { ...s.recipe, mode: 'cold' } }))
+                        }
+                        className={`rounded-xl border px-3 py-2 text-left transition ${
+                          serveMode === 'cold'
+                            ? 'border-cyan-400 bg-cyan-500/20 text-white'
+                            : 'border-white/10 bg-slate-900/60 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        <p className="text-xs font-bold">🧊 Es Kopi (Cold)</p>
+                        <p className="mt-0.5 text-[10px] text-slate-300">
+                          Laris saat Cerah & Panas Terik
+                        </p>
+                      </button>
+                      <button
+                        onClick={() =>
+                          setSave((s) => ({ ...s, recipe: { ...s.recipe, mode: 'hot' } }))
+                        }
+                        className={`rounded-xl border px-3 py-2 text-left transition ${
+                          serveMode === 'hot'
+                            ? 'border-amber-400 bg-amber-500/20 text-white'
+                            : 'border-white/10 bg-slate-900/60 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        <p className="text-xs font-bold">☕ Kopi Panas (Hot)</p>
+                        <p className="mt-0.5 text-[10px] text-slate-300">
+                          Laris saat Hujan & Berawan
+                        </p>
+                      </button>
+                    </div>
+                  </div>
+
                   <div className="flex items-center justify-between rounded-2xl border border-white/10 bg-white/5 px-4 py-2.5 text-xs">
-                    <span className="text-slate-300">Kualitas Racikan (Cuaca {weather.label}):</span>
+                    <span className="text-slate-300">
+                      Kualitas Racikan ({serveMode === 'hot' ? 'Kopi Panas' : 'Es Kopi'}):
+                    </span>
                     <span className="font-bold text-amber-300">{recipeEval.label}</span>
                   </div>
 
@@ -843,7 +912,8 @@ export function App() {
         {phase === 'selling' && (
           <div className="flex flex-1 flex-col items-center justify-center gap-4 p-6 text-center">
             <p className="font-display text-xl font-bold text-amber-300">
-              Sedang Menyeduh di {activeLocation.emoji} {activeLocation.name}...
+              Sedang Menyeduh {serveMode === 'hot' ? '☕ Kopi Panas' : '🧊 Es Kopi'} di{' '}
+              {activeLocation.emoji} {activeLocation.name}...
             </p>
             <p className="text-xs text-slate-400">
               Harga: {save.pricePerCup} BEANS/gelas • Racikan: {recipeEval.label}

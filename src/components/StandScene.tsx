@@ -1,4 +1,4 @@
-import type { WeatherId } from '../data/gameData';
+import type { ServeMode, WeatherId } from '../data/gameData';
 
 export interface SimEventBubble {
   id: number;
@@ -9,6 +9,7 @@ export interface SimEventBubble {
 interface StandSceneProps {
   weatherId: WeatherId;
   locationId: string;
+  serveMode: ServeMode;
   upgrades: string[];
   isSelling: boolean;
   progress: number;
@@ -19,6 +20,7 @@ interface StandSceneProps {
 export function StandScene({
   weatherId,
   locationId,
+  serveMode,
   upgrades,
   isSelling,
   progress,
@@ -122,14 +124,25 @@ export function StandScene({
             fontWeight="800"
             fontFamily="Fredoka, sans-serif"
           >
-            ES KOPI
+            {serveMode === 'hot' ? 'KOPI PANAS' : 'ES KOPI'}
           </text>
 
-          {/* Steaming Coffee Pot */}
-          <rect x="64" y="54" width="22" height="22" rx="4" fill="#334155" stroke="#cbd5e1" strokeWidth="2" />
-          <rect x="66" y="61" width="18" height="13" rx="2" fill="#451a03" />
-          <path d="M71 48 Q73 43 71 39" stroke="#ffffff" strokeWidth="2" strokeLinecap="round" opacity="0.7" />
-          <path d="M79 48 Q81 43 79 39" stroke="#ffffff" strokeWidth="2" strokeLinecap="round" opacity="0.7" />
+          {/* Coffee Pitcher: Iced (Cold) vs Steaming Pot (Hot) */}
+          {serveMode === 'cold' ? (
+            <>
+              <rect x="64" y="54" width="22" height="22" rx="4" fill="#e0f2fe" stroke="#38bdf8" strokeWidth="2" />
+              <rect x="66" y="61" width="18" height="13" rx="2" fill="#78350f" />
+              <rect x="68" y="57" width="6" height="6" rx="1" fill="#ffffff" opacity="0.9" />
+              <rect x="76" y="58" width="5" height="5" rx="1" fill="#e0f2fe" opacity="0.9" />
+            </>
+          ) : (
+            <>
+              <rect x="64" y="54" width="22" height="22" rx="4" fill="#334155" stroke="#cbd5e1" strokeWidth="2" />
+              <rect x="66" y="61" width="18" height="13" rx="2" fill="#451a03" />
+              <path d="M71 48 Q73 43 71 39" stroke="#ffffff" strokeWidth="2" strokeLinecap="round" opacity="0.7" />
+              <path d="M79 48 Q81 43 79 39" stroke="#ffffff" strokeWidth="2" strokeLinecap="round" opacity="0.7" />
+            </>
+          )}
 
           {/* Espresso Machine Pro Upgrade */}
           {upgrades.includes('espresso') && (

@@ -1,12 +1,13 @@
 export type WeatherId = 'rainy' | 'cloudy' | 'sunny' | 'sunny-hot';
+export type ServeMode = 'cold' | 'hot';
 
 export interface WeatherInfo {
   id: WeatherId;
   label: string;
   emoji: string;
   tempC: number;
-  demandMultiplier: number;
-  idealCoffee: number;
+  coldDemand: number;
+  hotDemand: number;
 }
 
 export interface LocationInfo {
@@ -36,6 +37,7 @@ export interface Ingredients {
 }
 
 export interface Recipe {
+  mode?: ServeMode;
   coffee: number;
   milk: number;
   sugar: number;
@@ -54,32 +56,32 @@ export const WEATHERS: Record<WeatherId, WeatherInfo> = {
     label: 'Hujan Sejuk',
     emoji: '🌧️',
     tempC: 21,
-    demandMultiplier: 1.4,
-    idealCoffee: 3,
+    coldDemand: 0.55,
+    hotDemand: 1.45,
   },
   cloudy: {
     id: 'cloudy',
     label: 'Berawan',
     emoji: '⛅',
     tempC: 25,
-    demandMultiplier: 1.2,
-    idealCoffee: 3,
+    coldDemand: 0.95,
+    hotDemand: 1.2,
   },
   sunny: {
     id: 'sunny',
     label: 'Cerah',
     emoji: '🌤️',
     tempC: 29,
-    demandMultiplier: 1.0,
-    idealCoffee: 2,
+    coldDemand: 1.2,
+    hotDemand: 0.9,
   },
   'sunny-hot': {
     id: 'sunny-hot',
     label: 'Panas Terik',
     emoji: '☀️',
     tempC: 35,
-    demandMultiplier: 0.78,
-    idealCoffee: 2,
+    coldDemand: 1.45,
+    hotDemand: 0.55,
   },
 };
 
@@ -170,7 +172,11 @@ export const UPGRADES: UpgradeInfo[] = [
 export const DAILY_NEWS_POOL: DailyNews[] = [
   {
     title: 'Musim Hujan Tiba!',
-    effectText: 'Warga berburu kopi hangat untuk menghangatkan badan.',
+    effectText: 'Warga berburu Kopi Panas untuk menghangatkan badan.',
+  },
+  {
+    title: 'Cuaca Terik Menyengat!',
+    effectText: 'Es Kopi dingin jadi incaran utama pelepas dahaga.',
   },
   {
     title: 'Minggu Ujian Kampus',
@@ -198,9 +204,9 @@ export const DAILY_NEWS_POOL: DailyNews[] = [
 
 export function rollWeather(): WeatherInfo {
   const r = Math.random();
-  if (r < 0.28) return WEATHERS.rainy;
-  if (r < 0.58) return WEATHERS.cloudy;
-  if (r < 0.84) return WEATHERS.sunny;
+  if (r < 0.25) return WEATHERS.rainy;
+  if (r < 0.5) return WEATHERS.cloudy;
+  if (r < 0.78) return WEATHERS.sunny;
   return WEATHERS['sunny-hot'];
 }
 
@@ -208,11 +214,17 @@ export function rollDailyNews(): DailyNews {
   return DAILY_NEWS_POOL[Math.floor(Math.random() * DAILY_NEWS_POOL.length)];
 }
 
-export function evaluateRecipeScore(recipe: Recipe, weather: WeatherInfo): {
+export function getWeatherDemandForMode(weather: WeatherInfo, mode: ServeMode = 'cold'): number {
+  return mode === 'hot' ? weather.hotDemand : weather.coldDemand;
+}
+
+export function evaluateRecipeScore(recipe: Recipe): {
   score: number;
   label: string;
 } {
-  const coffeeDiff = Math.abs(recipe.coffee - weather.idealCoffee);
+  const mode: ServeMode = recipe.mode ?? 'cold';
+  const idealCoffee = mode === 'hot' ? 3 : 2;
+  const coffeeDiff = Math.abs(recipe.coffee - idealCoffee);
   const milkDiff = Math.abs(recipe.milk - 2);
   const sugarDiff = Math.abs(recipe.sugar - 2);
 

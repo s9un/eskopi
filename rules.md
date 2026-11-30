@@ -9,10 +9,12 @@ A3. Pemain login dapat menambah modal BEANS melalui Saweria.co dengan kode pesan
 A4. Konversi top-up Saweria: Rp 1.000 = 100 BEANS (pembulatan ke bawah per Rp 10 = 1 BEANS), bersifat digital & non-refundable.
 
 [B. SIKLUS HARIAN & PERSIAPAN (PREP PHASE)]
-B1. Permainan berjalan per hari (Hari 1, Hari 2, dst.) dengan Cuaca (Hujan Sejuk, Berawan, Cerah, Terik Panas) dan Berita Harian acak. Hujan & cuaca sejuk meningkatkan minat beli kopi.
+B1. Permainan berjalan per hari (Hari 1, Hari 2, dst.) dengan Cuaca (Hujan Sejuk, Berawan, Cerah, Panas Terik) dan Berita Harian acak.
 B2. Sebelum membuka kedai, pemain membeli 4 bahan baku: Biji Kopi, Susu Segar, Gula Aren, dan Gelas Cup.
 B3. Sisa Susu Segar akan basi habis di akhir hari (kecuali punya upgrade Kulkas Susu yang menyelamatkan 50% sisa susu).
-B4. Pemain mengatur Racikan (takaran Biji Kopi, Susu Segar, Gula Aren per gelas) dan Harga Jual (BEANS per gelas).
+B4. Pemain memilih Sajian Menu (Es Kopi / Cold atau Kopi Panas / Hot), mengatur Racikan (takaran Biji Kopi, Susu Segar, Gula Aren per gelas), dan Harga Jual (BEANS per gelas).
+B5. Pengaruh cuaca terhadap sajian: Es Kopi (Cold) laris saat Cerah (120%) & Panas Terik (145%) tetapi sepi saat Hujan (55%), sedangkan Kopi Panas (Hot) laris saat Berawan (120%) & Hujan Sejuk (145%) tetapi sepi saat Panas Terik (55%).
+B6. Skor racikan ideal: Es Kopi ideal (2 Kopi, 2 Susu, 2 Gula); Kopi Panas ideal (3 Kopi, 2 Susu, 2 Gula).
 
 [C. LOKASI & UPGRADE]
 C1. Tersedia 5 lokasi jualan dengan biaya sewa harian dan trafik berbeda: Teras Rumah (gratis), Area Kampus, Distrik Kantor, Area Mall (tahan hujan), dan Stasiun Kereta (tahan hujan).
