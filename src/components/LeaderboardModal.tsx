@@ -42,23 +42,23 @@ export function LeaderboardModal({
       onClick={onClose}
     >
       <div
-        className="flex max-h-[82vh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-white/15 bg-slate-950 shadow-2xl"
+        className="pixel-box flex max-h-[82vh] w-full max-w-md flex-col overflow-hidden bg-[#1a1412]"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/20 text-amber-300">
+            <div className="pixel-panel flex h-10 w-10 items-center justify-center bg-amber-500/20 text-amber-300">
               <Crown className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="font-display text-lg font-bold text-white">Leaderboard Barista</h2>
+              <h2 className="font-display text-sm font-bold text-amber-300">LEADERBOARD</h2>
               <p className="text-[11px] text-slate-400">Peringkat berdasarkan saldo BEANS</p>
             </div>
           </div>
 
           <button
             onClick={onClose}
-            className="rounded-full bg-white/10 p-2 text-slate-300 hover:bg-white/20 hover:text-white"
+            className="pixel-btn bg-[#2e221d] p-2 text-amber-200"
             aria-label="Tutup leaderboard"
           >
             <X className="h-4 w-4" />
@@ -76,7 +76,7 @@ export function LeaderboardModal({
               return (
                 <div
                   key={row.username}
-                  className={`flex items-center justify-between rounded-2xl border px-3.5 py-2.5 ${
+                  className={`pixel-panel flex items-center justify-between px-3.5 py-2.5 ${
                     isMe ? 'border-amber-400/60 bg-amber-500/15' : 'border-white/10 bg-white/5'
                   }`}
                 >

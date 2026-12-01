@@ -37,22 +37,22 @@ export function AuthModal({ open, onClose }: AuthModalProps) {
       onClick={onClose}
     >
       <div
-        className="relative w-full max-w-sm rounded-3xl border border-white/15 bg-slate-900 p-6 shadow-2xl"
+        className="pixel-box relative w-full max-w-sm bg-[#1f1714] p-6"
         onClick={(e) => e.stopPropagation()}
       >
         <button
           onClick={onClose}
-          className="absolute right-4 top-4 rounded-full bg-white/10 p-1.5 text-slate-300 hover:bg-white/20 hover:text-white"
+          className="pixel-btn absolute right-4 top-4 bg-[#2e221d] p-1.5 text-amber-200"
           aria-label="Tutup"
         >
           <X className="h-4 w-4" />
         </button>
 
         <div className="flex flex-col items-center text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-300">
+          <div className="pixel-panel flex h-12 w-12 items-center justify-center bg-amber-500/20 text-amber-300">
             <LogIn className="h-6 w-6" />
           </div>
-          <h2 className="font-display mt-3 text-2xl font-bold text-white">Masuk ke ES KOPI</h2>
+          <h2 className="font-display mt-3 text-base font-bold text-amber-300">MASUK KE ES KOPI</h2>
           <p className="mt-1 text-xs leading-relaxed text-slate-400">
             Gunakan akun Google (terhubung ke sgun-core) untuk menyimpan progres kedai es kopi, saldo
             BEANS, dan bersaing di Leaderboard.
@@ -70,7 +70,7 @@ export function AuthModal({ open, onClose }: AuthModalProps) {
             <button
               onClick={handleGoogleLogin}
               disabled={loading}
-              className="flex w-full items-center justify-center gap-3 rounded-2xl bg-white px-4 py-3 text-sm font-semibold text-slate-900 shadow transition hover:bg-slate-100 active:scale-95 disabled:opacity-60"
+              className="pixel-btn flex w-full items-center justify-center gap-3 bg-amber-100 px-4 py-3 text-xs font-bold text-slate-950 disabled:opacity-60"
             >
               <span>{loading ? 'Menghubungkan...' : 'Lanjutkan dengan Google'}</span>
             </button>

@@ -11,17 +11,25 @@ create table if not exists lemonade.saves (
   beans_balance integer not null default 150,
   reputation numeric not null default 20,
   popularity numeric not null default 15,
-  location_id text not null default 'suburb',
+  location_id text not null default 'roadside',
   ingredients jsonb not null default '{"coffee": 12, "milk": 12, "sugar": 16, "cups": 20}'::jsonb,
   recipe jsonb not null default '{"coffee": 2, "milk": 2, "sugar": 2}'::jsonb,
-  price_per_cup integer not null default 10,
+  price_per_cup integer not null default 9,
   upgrades jsonb not null default '[]'::jsonb,
+  branches jsonb not null default '{}'::jsonb,
+  claimed_tiers jsonb not null default '[]'::jsonb,
+  prestige_level integer not null default 0,
+  last_active_at timestamptz not null default now(),
   total_cups_sold integer not null default 0,
   total_profit integer not null default 0,
   updated_at timestamptz not null default now()
 );
 
 alter table lemonade.saves add column if not exists beans_balance integer not null default 150;
+alter table lemonade.saves add column if not exists branches jsonb not null default '{}'::jsonb;
+alter table lemonade.saves add column if not exists claimed_tiers jsonb not null default '[]'::jsonb;
+alter table lemonade.saves add column if not exists prestige_level integer not null default 0;
+alter table lemonade.saves add column if not exists last_active_at timestamptz not null default now();
 
 grant usage on schema lemonade to anon, authenticated, service_role;
 grant select, insert, update on lemonade.saves to authenticated;

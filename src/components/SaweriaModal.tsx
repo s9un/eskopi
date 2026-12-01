@@ -29,19 +29,19 @@ export function SaweriaModal({ open, username, onClose }: SaweriaModalProps) {
       onClick={onClose}
     >
       <div
-        className="relative w-full max-w-md rounded-3xl border border-amber-400/30 bg-slate-900 p-6 shadow-2xl"
+        className="pixel-box relative w-full max-w-md bg-[#1f1714] p-6"
         onClick={(e) => e.stopPropagation()}
       >
         <button
           onClick={onClose}
-          className="absolute right-4 top-4 rounded-full bg-white/10 p-1.5 text-slate-300 hover:bg-white/20 hover:text-white"
+          className="pixel-btn absolute right-4 top-4 bg-[#2e221d] p-1.5 text-amber-200"
           aria-label="Tutup"
         >
           <X className="h-4 w-4" />
         </button>
 
         <div className="flex flex-col items-center text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-300">
+          <div className="pixel-panel flex h-12 w-12 items-center justify-center bg-amber-500/20 text-amber-300">
             <Coffee className="h-6 w-6" />
           </div>
           <h2 className="font-display mt-3 text-2xl font-bold text-white">Top-Up BEANS</h2>
@@ -51,7 +51,7 @@ export function SaweriaModal({ open, username, onClose }: SaweriaModalProps) {
           </p>
         </div>
 
-        <div className="mt-4 space-y-3 rounded-2xl border border-white/10 bg-slate-950 p-4 text-xs text-slate-300">
+        <div className="pixel-panel mt-4 space-y-3 bg-[#140f0d] p-4 text-xs text-slate-300">
           <p className="font-semibold text-white">Cara Top-up Otomatis:</p>
           <ol className="list-inside list-decimal space-y-1 text-slate-400">
             <li>Salin kode pesan di bawah ini.</li>
@@ -86,7 +86,7 @@ export function SaweriaModal({ open, username, onClose }: SaweriaModalProps) {
           href={SAWERIA_URL}
           target="_blank"
           rel="noopener noreferrer"
-          className="font-display mt-4 flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-400 to-yellow-500 px-4 py-3 text-sm font-bold text-slate-950 shadow-lg transition hover:brightness-110 active:scale-95"
+          className="font-display pixel-btn mt-4 flex w-full items-center justify-center gap-2 bg-amber-400 px-4 py-3 text-xs font-bold text-slate-950"
         >
           <span>Buka Saweria.co</span>
           <ExternalLink className="h-4 w-4" />

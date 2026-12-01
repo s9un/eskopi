@@ -1,4 +1,4 @@
-=== ATURAN GAME ES KOPI (SALIN BAGIAN INI KE NOTEPAD) ===
+=== ATURAN GAME ES KOPI — IDLE TYCOON (SALIN BAGIAN INI KE NOTEPAD) ===
 
 (Catatan: Aturan akun bersama Google SSO, username, waktu GMT+7, & webhook Saweria terpusat ada di repo sgun-core/rules.md)
 
@@ -8,26 +8,27 @@ A2. Modal awal pemain baru adalah 150 BEANS.
 A3. Pemain login dapat menambah modal BEANS melalui Saweria.co dengan kode pesan BEANS:<username>.
 A4. Konversi top-up Saweria: Rp 1.000 = 100 BEANS (pembulatan ke bawah per Rp 10 = 1 BEANS), bersifat digital & non-refundable.
 
-[B. SIKLUS HARIAN & PERSIAPAN (PREP PHASE)]
-B1. Permainan berjalan per hari (Hari 1, Hari 2, dst.) dengan Cuaca (Hujan Sejuk, Berawan, Cerah, Panas Terik) dan Berita Harian acak.
-B2. Sebelum membuka kedai, pemain membeli 4 bahan baku: Biji Kopi, Susu Segar, Gula Aren, dan Gelas Cup.
-B3. Sisa Susu Segar akan basi habis di akhir hari (kecuali punya upgrade Kulkas Susu yang menyelamatkan 50% sisa susu).
-B4. Pemain memilih Sajian Menu (Es Kopi / Cold atau Kopi Panas / Hot), mengatur Racikan (takaran Biji Kopi, Susu Segar, Gula Aren per gelas), dan Harga Jual (BEANS per gelas).
-B5. Pengaruh cuaca terhadap sajian: Es Kopi (Cold) laris saat Cerah (120%) & Panas Terik (145%) tetapi sepi saat Hujan (55%), sedangkan Kopi Panas (Hot) laris saat Berawan (120%) & Hujan Sejuk (145%) tetapi sepi saat Panas Terik (55%).
-B6. Skor racikan ideal: Es Kopi ideal (2 Kopi, 2 Susu, 2 Gula); Kopi Panas ideal (3 Kopi, 2 Susu, 2 Gula).
+[B. SIKLUS IDLE REAL-TIME, AUTO-RESTOCK & RACIKAN]
+B1. Kedai kopi selalu buka secara real-time. Setiap 120 detik waktu nyata = 1 Hari Game, di mana Cuaca (Hujan Sejuk, Berawan, Cerah, Panas Terik) dan Berita Harian berganti otomatis dan sewa lokasi dipotong otomatis.
+B2. Fitur Auto-Restock Supplier (ON default) otomatis membeli bahan (Biji Kopi, Susu Segar, Gula Aren, Gelas Cup) saat stok habis selama BEANS cukup. Jika saldo habis total, kedai tetap menjual kopi dasar agar tidak macet (soft-lock).
+B3. Fitur Auto Cuaca (ON default) otomatis mengganti sajian antara Es Kopi (saat Cerah/Panas Terik) dan Kopi Panas (saat Berawan/Hujan Sejuk).
+B4. Pengaruh cuaca terhadap sajian: Es Kopi (Cold) laris saat Cerah (120%) & Panas Terik (145%) tetapi sepi saat Hujan (55%), sedangkan Kopi Panas (Hot) laris saat Berawan (120%) & Hujan Sejuk (145%) tetapi sepi saat Panas Terik (55%).
+B5. Skor racikan ideal: Es Kopi ideal (2 Kopi, 2 Susu, 2 Gula); Kopi Panas ideal (3 Kopi, 2 Susu, 2 Gula).
+B6. Tombol aktif PROMO RUSH HOUR menggandakan kedatangan pelanggan 2x lipat selama 30 detik (cooldown 60 detik).
 
-[C. LOKASI & UPGRADE]
-C1. Tersedia 5 lokasi jualan dengan biaya sewa harian dan trafik berbeda: Teras Rumah (gratis), Area Kampus, Distrik Kantor, Area Mall (tahan hujan), dan Stasiun Kereta (tahan hujan).
-C2. Tersedia 4 upgrade permanen: Mesin Espresso (seduh cepat, kurangi antrean kabur), Papan Neon Kopi (+25% trafik), Kulkas Susu (simpan 50% susu segar), dan Kanopi Kayu (+15% daya beli & kenyamanan).
+[C. LOKASI, UPGRADE, CABANG & OFFLINE EARNINGS]
+C1. Tersedia 6 level lokasi jualan (urut dari terendah): Pinggir Jalan / roadside (gratis), Komplek Warga / residential, Taman Kota / park, Kawasan Kantor / office, Area Mall / mall (tahan hujan), dan Kedai Utama / bigstore (tahan hujan).
+C2. Tersedia 4 upgrade permanen: Mesin Espresso Pro (+40% kecepatan seduh & anti antrean kabur), Papan Neon Coffee (+30% trafik), Kulkas & Supplier (diskon 25% semua bahan baku), dan Booth Kafe Kayu (+15% daya beli & batas offline naik jadi 12 jam).
+C3. Tersedia 6 Cabang Franchise (Pinggir Jalan, Komplek, Taman Kota, Kantor, Mall, Kedai Utama) yang masing-masing dapat di-upgrade dari Lv.1 hingga Lv.10 untuk menghasilkan BEANS/menit secara kontinu.
+C4. Offline Earnings: saat game dibuka kembali setelah ditutup minimal 1 menit, sistem menghitung pendapatan offline kedai + cabang (maksimal 8 jam, atau 12 jam dengan Booth Kafe Kayu).
 
-[D. SIMULASI JUALAN, LAPORAN & LEADERBOARD]
-D1. Saat kedai dibuka, pelanggan datang sesuai cuaca, lokasi, berita harian, popularitas, dan upgrade.
-D2. Kepuasan pembeli dipengaruhi kecocokan racikan dengan cuaca, harga jual, dan ketersediaan stok.
-D3. Di akhir hari tampil Laporan Harian (gelas terjual, pendapatan, sewa lokasi, laba bersih, susu basi, perubahan reputasi).
-D4. Leaderboard mengurutkan barista berdasarkan saldo BEANS terbanyak dan total gelas terjual.
+[D. JENJANG KARIER, PRESTIGE (END GAME) & LEADERBOARD]
+D1. Tersedia 6 Jenjang Karier (Barista Rumahan -> Kedai Hits -> Juragan Kopi -> Bos Franchise -> Taipan Kafe -> Legenda Es Kopi) dengan hadiah BEANS di tiap tier.
+D2. Mencapai Tier 6 (Legenda Es Kopi: 1.000.000 BEANS, 30.000 gelas, 4 upgrade, 6 cabang, Reputasi 90%) memicu layar Victory/End Game serta membuka fitur Prestige (Pindah Kota Baru: reset progres harian untuk bonus permanen +50% semua pendapatan per level Prestige).
+D3. Leaderboard mengurutkan barista berdasarkan saldo BEANS terbanyak dan total gelas terjual.
 
 [E. PERFORMA & TAMPILAN]
-E1. Menggunakan grafik 2D SVG + CSS ringan tanpa 3D WebGL agar berjalan lancar di browser HP spesifikasi rendah (low-end).
+E1. Menggunakan gaya visual retro pixelated 16-bit (SVG `crispEdges`, font `Pixelify Sans` & `JetBrains Mono`, animasi CSS `steps()`) tanpa 3D WebGL agar ringan dan lancar di browser HP low-end (seperti Redmi Note 10S).
 
 [F. IDE BARU / TAMBAHAN (TULIS DI SINI SAAT DI JALAN)]
 - (tulis ide baru di sini...)
@@ -42,8 +43,8 @@ E1. Menggunakan grafik 2D SVG + CSS ringan tanpa 3D WebGL agar berjalan lancar d
   4. Selalu perbarui `rules.md` setiap kali ada perubahan atau penambahan aturan game Es Kopi.
 - Stack: Vite + React + TypeScript + Tailwind CSS + Supabase (`public` core + `lemonade` schema)
 - File utama:
-  - src/App.tsx — State utama game, Prep Phase, Simulasi Jualan, Laporan Harian, Auth/Saweria/Leaderboard
-  - src/components/StandScene.tsx — Visual 2D SVG kedai kopi, cuaca, lokasi, dan animasi bubble pelanggan
-  - src/data/gameData.ts — Data cuaca, 5 lokasi, 4 upgrade, berita harian, dan rumus skor racikan
+  - src/App.tsx — Loop Idle Real-Time, Offline Earnings, Auto-Restock, Prestige, Auth/Saweria/Leaderboard
+  - src/components/StandScene.tsx — Diorama pixel art 16-bit kedai kopi, barista, antrean aktif, dan bubble emoticon
+  - src/data/gameData.ts — Data cuaca, 5 lokasi, 4 upgrade, 5 cabang, 6 tier karier, berita harian, dan skor racikan
   - src/lib/supabase.ts — `supabase` (public core) & `supabaseLemonade` (schema `lemonade`)
   - supabase/schema.sql — Schema terisolasi `lemonade` (`lemonade.saves`, `lemonade.get_leaderboard`)

@@ -12,6 +12,7 @@ export interface WeatherInfo {
 
 export interface LocationInfo {
   id: string;
+  level: number;
   name: string;
   emoji: string;
   rent: number;
@@ -19,6 +20,9 @@ export interface LocationInfo {
   idealPrice: number;
   rainResistant: boolean;
   description: string;
+  baristaSpot: { left: string; top: string };
+  queueSpot: { left: string; bottom: string };
+  charScale: 'booth' | 'building';
 }
 
 export interface UpgradeInfo {
@@ -87,54 +91,88 @@ export const WEATHERS: Record<WeatherId, WeatherInfo> = {
 
 export const LOCATIONS: LocationInfo[] = [
   {
-    id: 'suburb',
-    name: 'Kaki Lima Komplek',
-    emoji: '🏡',
+    id: 'roadside',
+    level: 1,
+    name: 'Pinggir Jalan',
+    emoji: '🛵',
     rent: 0,
     baseCustomers: 22,
     idealPrice: 9,
     rainResistant: false,
-    description: 'Gratis sewa! Cocok untuk modal awal meracik kopi.',
+    description: 'Lv.1 (Gratis) — Kedai pinggir jalan ramai pengendara & pejalan kaki.',
+    baristaSpot: { left: '45%', top: '56%' },
+    queueSpot: { left: '58%', bottom: '12%' },
+    charScale: 'building',
   },
   {
-    id: 'campus',
-    name: 'Area Kampus',
-    emoji: '🎓',
-    rent: 25,
-    baseCustomers: 36,
-    idealPrice: 12,
+    id: 'residential',
+    level: 2,
+    name: 'Komplek Warga',
+    emoji: '🏡',
+    rent: 20,
+    baseCustomers: 32,
+    idealPrice: 11,
     rainResistant: false,
-    description: 'Mahasiswa butuh asupan kafein setiap pagi!',
+    description: 'Lv.2 — Gerobak kopi di kawasan perumahan warga yang santai.',
+    baristaSpot: { left: '52%', top: '55%' },
+    queueSpot: { left: '60%', bottom: '6%' },
+    charScale: 'booth',
+  },
+  {
+    id: 'park',
+    level: 3,
+    name: 'Taman Kota',
+    emoji: '🌳',
+    rent: 45,
+    baseCustomers: 44,
+    idealPrice: 13,
+    rainResistant: false,
+    description: 'Lv.3 — Pengunjung taman butuh kesegaran Es Kopi & kopi hangat.',
+    baristaSpot: { left: '52%', top: '55%' },
+    queueSpot: { left: '60%', bottom: '6%' },
+    charScale: 'booth',
   },
   {
     id: 'office',
+    level: 4,
     name: 'Kawasan Kantor',
     emoji: '🏢',
-    rent: 60,
-    baseCustomers: 48,
+    rent: 80,
+    baseCustomers: 56,
     idealPrice: 16,
     rainResistant: false,
-    description: 'Pekerja kantoran rela bayar lebih untuk kopi enak.',
+    description: 'Lv.4 — Pekerja kantoran rela bayar lebih untuk asupan kafein.',
+    baristaSpot: { left: '52%', top: '55%' },
+    queueSpot: { left: '60%', bottom: '6%' },
+    charScale: 'booth',
   },
   {
     id: 'mall',
+    level: 5,
     name: 'Area Mall',
     emoji: '🏬',
-    rent: 95,
-    baseCustomers: 56,
-    idealPrice: 18,
+    rent: 120,
+    baseCustomers: 68,
+    idealPrice: 19,
     rainResistant: true,
-    description: 'Indoor nyaman, tetap ramai meski hujan deras.',
+    description: 'Lv.5 (Indoor) — Tetap ramai pembeli meski di luar hujan deras.',
+    baristaSpot: { left: '52%', top: '55%' },
+    queueSpot: { left: '60%', bottom: '6%' },
+    charScale: 'booth',
   },
   {
-    id: 'station',
-    name: 'Stasiun Commuter',
-    emoji: '🚉',
-    rent: 130,
-    baseCustomers: 72,
-    idealPrice: 15,
+    id: 'bigstore',
+    level: 6,
+    name: 'Kedai Utama',
+    emoji: '🏪',
+    rent: 180,
+    baseCustomers: 85,
+    idealPrice: 22,
     rainResistant: true,
-    description: 'Trafik penumpang super padat sepanjang hari!',
+    description: 'Lv.6 (Grand Shop) — Flagship store 2 lantai dengan layanan takeaway.',
+    baristaSpot: { left: '54%', top: '58%' },
+    queueSpot: { left: '59%', bottom: '13%' },
+    charScale: 'building',
   },
 ];
 
@@ -144,28 +182,181 @@ export const UPGRADES: UpgradeInfo[] = [
     name: 'Mesin Espresso Pro',
     emoji: '☕',
     cost: 120,
-    description: 'Seduhan 2x lebih cepat, pelanggan tidak kabur dari antrean.',
+    description: 'Seduhan 40% lebih cepat & pelanggan tidak kabur dari antrean.',
   },
   {
     id: 'promo',
     name: 'Papan Neon Coffee',
     emoji: '📣',
     cost: 150,
-    description: 'Menarik +25% lebih banyak pencinta kopi setiap hari.',
+    description: 'Menarik +30% lebih banyak pelanggan setiap menit.',
   },
   {
     id: 'cooler',
-    name: 'Kulkas Susu',
+    name: 'Kulkas & Supplier',
     emoji: '❄️',
     cost: 180,
-    description: 'Menjaga 50% sisa Susu Segar agar tidak basi di akhir hari.',
+    description: 'Diskon 25% semua harga beli bahan baku (auto-restock lebih hemat).',
   },
   {
     id: 'canopy',
     name: 'Booth Kafe Kayu',
     emoji: '⛺',
     cost: 260,
-    description: 'Menaikkan kepuasan & daya beli pelanggan +15%.',
+    description: 'Daya beli pelanggan +15% & batas offline naik jadi 12 jam.',
+  },
+];
+
+export interface BranchInfo {
+  id: string;
+  name: string;
+  emoji: string;
+  baseCost: number;
+  incomePerMinPerLevel: number;
+  description: string;
+}
+
+export const MAX_BRANCH_LEVEL = 10;
+
+export const BRANCHES: BranchInfo[] = [
+  {
+    id: 'roadside',
+    name: 'Cabang Pinggir Jalan',
+    emoji: '🛵',
+    baseCost: 800,
+    incomePerMinPerLevel: 30,
+    description: 'Kios kopi otomatis di jalur ramai pengendara.',
+  },
+  {
+    id: 'residential',
+    name: 'Cabang Komplek',
+    emoji: '🏡',
+    baseCost: 2000,
+    incomePerMinPerLevel: 70,
+    description: 'Gerobak kopi favorit warga perumahan.',
+  },
+  {
+    id: 'park',
+    name: 'Cabang Taman Kota',
+    emoji: '🌳',
+    baseCost: 4800,
+    incomePerMinPerLevel: 160,
+    description: 'Booth es kopi segar di tengah taman kota.',
+  },
+  {
+    id: 'office',
+    name: 'Cabang Kantor',
+    emoji: '🏢',
+    baseCost: 11000,
+    incomePerMinPerLevel: 350,
+    description: 'Gerai kopi cepat saji untuk pekerja kantoran.',
+  },
+  {
+    id: 'mall',
+    name: 'Cabang Mall',
+    emoji: '🏬',
+    baseCost: 24000,
+    incomePerMinPerLevel: 780,
+    description: 'Island booth modern di tengah pusat perbelanjaan.',
+  },
+  {
+    id: 'bigstore',
+    name: 'Cabang Kedai Utama',
+    emoji: '🏪',
+    baseCost: 55000,
+    incomePerMinPerLevel: 1800,
+    description: 'Flagship store 2 lantai berkapasitas besar.',
+  },
+];
+
+export function getBranchCost(branch: BranchInfo, currentLevel: number): number {
+  return Math.round(branch.baseCost * Math.pow(1.45, currentLevel));
+}
+
+export function getTotalBranchIncomePerMin(branches: Record<string, number>): number {
+  return BRANCHES.reduce((sum, b) => sum + (branches[b.id] ?? 0) * b.incomePerMinPerLevel, 0);
+}
+
+export interface CareerTier {
+  tier: number;
+  title: string;
+  emoji: string;
+  reqBeans: number;
+  reqCups: number;
+  reqUpgrades: number;
+  reqBranches: number;
+  reqRep: number;
+  rewardBeans: number;
+  isEndGame?: boolean;
+}
+
+export const CAREER_TIERS: CareerTier[] = [
+  {
+    tier: 1,
+    title: 'Barista Rumahan',
+    emoji: '🥤',
+    reqBeans: 500,
+    reqCups: 50,
+    reqUpgrades: 0,
+    reqBranches: 0,
+    reqRep: 25,
+    rewardBeans: 150,
+  },
+  {
+    tier: 2,
+    title: 'Kedai Hits',
+    emoji: '☕',
+    reqBeans: 2500,
+    reqCups: 250,
+    reqUpgrades: 2,
+    reqBranches: 0,
+    reqRep: 45,
+    rewardBeans: 450,
+  },
+  {
+    tier: 3,
+    title: 'Juragan Kopi',
+    emoji: '🏪',
+    reqBeans: 10000,
+    reqCups: 1000,
+    reqUpgrades: 4,
+    reqBranches: 1,
+    reqRep: 65,
+    rewardBeans: 1500,
+  },
+  {
+    tier: 4,
+    title: 'Bos Franchise',
+    emoji: '🏙️',
+    reqBeans: 50000,
+    reqCups: 3500,
+    reqUpgrades: 4,
+    reqBranches: 2,
+    reqRep: 75,
+    rewardBeans: 5000,
+  },
+  {
+    tier: 5,
+    title: 'Taipan Kafe',
+    emoji: '💎',
+    reqBeans: 200000,
+    reqCups: 10000,
+    reqUpgrades: 4,
+    reqBranches: 4,
+    reqRep: 85,
+    rewardBeans: 15000,
+  },
+  {
+    tier: 6,
+    title: 'Legenda Es Kopi',
+    emoji: '👑',
+    reqBeans: 1000000,
+    reqCups: 30000,
+    reqUpgrades: 4,
+    reqBranches: 6,
+    reqRep: 90,
+    rewardBeans: 50000,
+    isEndGame: true,
   },
 ];
 
@@ -179,9 +370,9 @@ export const DAILY_NEWS_POOL: DailyNews[] = [
     effectText: 'Es Kopi dingin jadi incaran utama pelepas dahaga.',
   },
   {
-    title: 'Minggu Ujian Kampus',
-    effectText: 'Area Kampus mendapat +40% pengunjung pemburu kafein!',
-    targetLocationId: 'campus',
+    title: 'Event Akhir Pekan Taman',
+    effectText: 'Taman Kota mendapat +40% pengunjung pencinta kopi!',
+    targetLocationId: 'park',
     trafficBoost: 1.4,
   },
   {

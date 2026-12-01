@@ -34,9 +34,9 @@ export function UsernameModal({ open, onSave }: UsernameModalProps) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
-      <div className="relative w-full max-w-sm rounded-3xl border border-white/15 bg-slate-900 p-6 shadow-2xl">
+      <div className="pixel-box relative w-full max-w-sm bg-[#1f1714] p-6">
         <div className="flex flex-col items-center text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-300">
+          <div className="pixel-panel flex h-12 w-12 items-center justify-center bg-amber-500/20 text-amber-300">
             <UserCheck className="h-6 w-6" />
           </div>
           <h2 className="font-display mt-3 text-xl font-bold text-white">Buat Username Baru</h2>
@@ -59,7 +59,7 @@ export function UsernameModal({ open, onSave }: UsernameModalProps) {
             autoCorrect="off"
             spellCheck={false}
             autoFocus
-            className="w-full rounded-2xl border border-white/15 bg-slate-950 px-4 py-3 text-sm lowercase text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
+            className="pixel-box w-full bg-[#140f0d] px-4 py-3 text-sm lowercase text-white placeholder-slate-500 focus:border-amber-400 focus:outline-none"
           />
 
           {error && (
@@ -71,7 +71,7 @@ export function UsernameModal({ open, onSave }: UsernameModalProps) {
           <button
             type="submit"
             disabled={saving}
-            className="font-display w-full rounded-2xl bg-gradient-to-r from-amber-400 to-yellow-500 py-3 text-sm font-bold text-slate-950 shadow-lg transition hover:brightness-110 active:scale-95 disabled:opacity-60"
+            className="font-display pixel-btn w-full bg-amber-400 py-3 text-xs font-bold text-slate-950 disabled:opacity-60"
           >
             {saving ? 'Menyimpan...' : 'Simpan Username'}
           </button>
