@@ -257,6 +257,25 @@ a {
   will-change: transform;
 }
 
+@keyframes baristaSpritePour {
+  0%, 100% {
+    background-position: 0% 0%;
+  }
+  20% {
+    background-position: 33.3333% 0%;
+  }
+  50% {
+    background-position: 66.6666% 0%;
+  }
+  80% {
+    background-position: 100% 0%;
+  }
+}
+
+.animate-barista-sprite {
+  animation: baristaSpritePour 0.75s steps(1, end) forwards;
+}
+
 .animate-queue-step {
   animation: queueStepForward 0.12s steps(3) forwards;
   will-change: transform;
@@ -326,6 +345,50 @@ a {
   will-change: transform, opacity;
 }
 
+@keyframes wanderRightDiag {
+  0% {
+    transform: translate3d(-100%, 6%, 0);
+    opacity: 0;
+  }
+  8% {
+    opacity: 1;
+  }
+  92% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(720%, -68%, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes wanderLeftDiag {
+  0% {
+    transform: translate3d(720%, -70%, 0);
+    opacity: 0;
+  }
+  8% {
+    opacity: 1;
+  }
+  92% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(-100%, 4%, 0);
+    opacity: 0;
+  }
+}
+
+.animate-wander-right-diag {
+  animation: wanderRightDiag 9.5s steps(38) infinite;
+  will-change: transform, opacity;
+}
+
+.animate-wander-left-diag {
+  animation: wanderLeftDiag 11s steps(42) infinite;
+  will-change: transform, opacity;
+}
+
 .animate-pour-splash {
   animation: pourSplash 0.42s steps(4) forwards;
   will-change: transform, opacity;
@@ -367,6 +430,8 @@ a {
   .animate-customer-exit,
   .animate-wander-right,
   .animate-wander-left,
+  .animate-wander-right-diag,
+  .animate-wander-left-diag,
   .animate-pour-splash,
   .animate-customer-walk,
   .animate-customer-walk-rev,

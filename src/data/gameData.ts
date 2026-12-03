@@ -21,6 +21,7 @@ export interface LocationInfo {
   rainResistant: boolean;
   description: string;
   baristaSpot: { left: string; top: string };
+  baristaSprite?: { left: string; top: string; heightClass: string };
   queueSpot: { left: string; bottom: string };
   charScale: 'booth' | 'building';
 }
@@ -91,16 +92,17 @@ export const WEATHERS: Record<WeatherId, WeatherInfo> = {
 
 export const LOCATIONS: LocationInfo[] = [
   {
-    id: 'roadside',
+    id: 'smallstore',
     level: 1,
-    name: 'Pinggir Jalan',
-    emoji: '🛵',
+    name: 'Kedai Ruko',
+    emoji: '🏪',
     rent: 0,
     baseCustomers: 22,
     idealPrice: 9,
     rainResistant: false,
-    description: 'Lv.1 (Gratis) — Kedai pinggir jalan ramai pengendara & pejalan kaki.',
-    baristaSpot: { left: '45%', top: '56%' },
+    description: 'Lv.1 (Gratis) — Kedai ruko pinggir jalan ramai pengendara & pejalan kaki.',
+    baristaSpot: { left: '46%', top: '60%' },
+    baristaSprite: { left: '45.5%', top: '64.5%', heightClass: 'h-[16%]' },
     queueSpot: { left: '58%', bottom: '12%' },
     charScale: 'building',
   },
@@ -114,7 +116,8 @@ export const LOCATIONS: LocationInfo[] = [
     idealPrice: 11,
     rainResistant: false,
     description: 'Lv.2 — Gerobak kopi di kawasan perumahan warga yang santai.',
-    baristaSpot: { left: '52%', top: '55%' },
+    baristaSpot: { left: '51%', top: '57%' },
+    baristaSprite: { left: '49.8%', top: '61.5%', heightClass: 'h-[28.5%]' },
     queueSpot: { left: '60%', bottom: '6%' },
     charScale: 'booth',
   },
@@ -128,7 +131,8 @@ export const LOCATIONS: LocationInfo[] = [
     idealPrice: 13,
     rainResistant: false,
     description: 'Lv.3 — Pengunjung taman butuh kesegaran Es Kopi & kopi hangat.',
-    baristaSpot: { left: '52%', top: '55%' },
+    baristaSpot: { left: '51%', top: '57%' },
+    baristaSprite: { left: '49.8%', top: '61.5%', heightClass: 'h-[28.5%]' },
     queueSpot: { left: '60%', bottom: '6%' },
     charScale: 'booth',
   },
@@ -142,7 +146,8 @@ export const LOCATIONS: LocationInfo[] = [
     idealPrice: 16,
     rainResistant: false,
     description: 'Lv.4 — Pekerja kantoran rela bayar lebih untuk asupan kafein.',
-    baristaSpot: { left: '52%', top: '55%' },
+    baristaSpot: { left: '51%', top: '57%' },
+    baristaSprite: { left: '49.8%', top: '61.5%', heightClass: 'h-[28.5%]' },
     queueSpot: { left: '60%', bottom: '6%' },
     charScale: 'booth',
   },
@@ -156,7 +161,8 @@ export const LOCATIONS: LocationInfo[] = [
     idealPrice: 19,
     rainResistant: true,
     description: 'Lv.5 (Indoor) — Tetap ramai pembeli meski di luar hujan deras.',
-    baristaSpot: { left: '52%', top: '55%' },
+    baristaSpot: { left: '51%', top: '57%' },
+    baristaSprite: { left: '49.8%', top: '61.5%', heightClass: 'h-[28.5%]' },
     queueSpot: { left: '60%', bottom: '6%' },
     charScale: 'booth',
   },
@@ -170,8 +176,9 @@ export const LOCATIONS: LocationInfo[] = [
     idealPrice: 22,
     rainResistant: true,
     description: 'Lv.6 (Grand Shop) — Flagship store 2 lantai dengan layanan takeaway.',
-    baristaSpot: { left: '54%', top: '58%' },
-    queueSpot: { left: '59%', bottom: '13%' },
+    baristaSpot: { left: '54%', top: '63%' },
+    baristaSprite: { left: '53.5%', top: '67.8%', heightClass: 'h-[18%]' },
+    queueSpot: { left: '59%', bottom: '18%' },
     charScale: 'building',
   },
 ];
@@ -220,12 +227,12 @@ export const MAX_BRANCH_LEVEL = 10;
 
 export const BRANCHES: BranchInfo[] = [
   {
-    id: 'roadside',
-    name: 'Cabang Pinggir Jalan',
-    emoji: '🛵',
+    id: 'smallstore',
+    name: 'Cabang Kedai Ruko',
+    emoji: '🏪',
     baseCost: 800,
     incomePerMinPerLevel: 30,
-    description: 'Kios kopi otomatis di jalur ramai pengendara.',
+    description: 'Kios ruko otomatis di jalur ramai pengendara.',
   },
   {
     id: 'residential',

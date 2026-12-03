@@ -80,7 +80,7 @@ const DEFAULT_SAVE: SaveState = {
   beansBalance: 150,
   reputation: 20,
   popularity: 15,
-  locationId: 'roadside',
+  locationId: 'smallstore',
   ingredients: { coffee: 12, milk: 12, sugar: 16, cups: 20 },
   recipe: { mode: 'cold', coffee: 2, milk: 2, sugar: 2 },
   pricePerCup: 9,
@@ -97,10 +97,10 @@ const DEFAULT_SAVE: SaveState = {
 
 function sanitizeLocationId(id: string | undefined): string {
   if (id && LOCATIONS.some((l) => l.id === id)) return id;
-  if (id === 'suburb') return 'roadside';
+  if (id === 'roadside' || id === 'suburb') return 'smallstore';
   if (id === 'campus') return 'residential';
   if (id === 'station') return 'bigstore';
-  return 'roadside';
+  return 'smallstore';
 }
 
 function sanitizeIngredients(raw: Partial<Ingredients> | null | undefined): Ingredients {
@@ -188,7 +188,6 @@ export function App() {
   }, [save, weather, news, rushSecLeft, user]);
 
   const branchFracRef = useRef(0);
-  const customerAccRef = useRef(0);
   const bubbleIdRef = useRef(1);
   const offlineCheckedRef = useRef(false);
 
@@ -387,22 +386,121 @@ export function App() {
     };
   }, [syncUserData]);
 
-  // REAL-TIME IDLE GAME LOOP (1-second heartbeat)
+  const serveIntervalSec = useMemo(() => {
+    const weatherFactor =
+      weather.id === 'rainy' && activeLocation.rainResistant
+        ? Math.max(weatherDemand, 0.95)
+        : weatherDemand;
+    const newsBoost =
+      news.targetLocationId === activeLocation.id && news.trafficBoost ? news.trafficBoost : 1;
+    const promoBoost = save.upgrades.includes('promo') ? 1.3 : 1;
+    const espressoSpeed = save.upgrades.includes('espresso') ? 1.4 : 1;
+    const rushBoost = rushSecLeft > 0 ? 2 : 1;
+    const demandScore =
+      (activeLocation.baseCustomers / 22) *
+      weatherFactor *
+      newsBoost *
+      promoBoost *
+      espressoSpeed *
+      rushBoost;
+    return Math.max(0.85, Math.min(3.5, 2.5 / Math.max(0.4, demandScore)));
+  }, [activeLocation, weather.id, weatherDemand, news, save.upgrades, rushSecLeft]);
+
+  // Called by StandScene ONLY when an actual customer character is standing at slot 0
+  const serveOneCustomer = useCallback(() => {
+    const s = saveRef.current;
+    const loc = LOCATIONS.find((l) => l.id === s.locationId) ?? LOCATIONS[0];
+    const mode: ServeMode = s.recipe.mode ?? 'cold';
+    const mult = 1 + s.prestigeLevel * 0.5;
+    const hasEspresso = s.upgrades.includes('espresso');
+    const hasCanopy = s.upgrades.includes('canopy');
+    const hasCooler = s.upgrades.includes('cooler');
+
+    let earnedFromCup = 0;
+    let cupSold = 0;
+    let repDelta = 0;
+    let popDelta = 0;
+    const nextIng = { ...s.ingredients };
+    let spendOnRestock = 0;
+
+    if (s.autoRestock) {
+      const discount = hasCooler ? 0.75 : 1;
+      for (const item of SHOP_ITEMS) {
+        const need = item.key === 'cups' ? 1 : s.recipe[item.key];
+        if (nextIng[item.key] < need) {
+          const cost = Math.round(item.unitCost * discount);
+          if (s.beansBalance - spendOnRestock >= cost) {
+            nextIng[item.key] += item.unitAmt;
+            spendOnRestock += cost;
+          }
+        }
+      }
+    }
+
+    const canMake =
+      nextIng.coffee >= s.recipe.coffee &&
+      nextIng.milk >= s.recipe.milk &&
+      nextIng.sugar >= s.recipe.sugar &&
+      nextIng.cups >= 1;
+
+    const maxWilling =
+      loc.idealPrice * (hasCanopy ? 1.15 : 1) * (0.95 + s.reputation / 200);
+    const priceOk = s.pricePerCup <= maxWilling * (0.95 + Math.random() * 0.4);
+    const queueSkip = !hasEspresso && Math.random() < 0.09;
+
+    if (!canMake) {
+      earnedFromCup = Math.max(2, Math.round(3 * mult));
+      cupSold = 1;
+      setBubbles([{ id: bubbleIdRef.current++, text: `☕ +${earnedFromCup}B`, positive: true }]);
+    } else if (queueSkip) {
+      repDelta = -0.2;
+      setBubbles([{ id: bubbleIdRef.current++, text: '😠 Antrean Lama!', positive: false }]);
+    } else if (!priceOk) {
+      repDelta = -0.2;
+      setBubbles([{ id: bubbleIdRef.current++, text: '😠 Kemahalan!', positive: false }]);
+    } else {
+      nextIng.coffee -= s.recipe.coffee;
+      nextIng.milk -= s.recipe.milk;
+      nextIng.sugar -= s.recipe.sugar;
+      nextIng.cups -= 1;
+
+      earnedFromCup = Math.max(1, Math.round(s.pricePerCup * mult));
+      cupSold = 1;
+      const evalRes = evaluateRecipeScore(s.recipe);
+      const isHappy = evalRes.score >= 0.78 && Math.random() < evalRes.score;
+      repDelta = isHappy ? 0.3 : 0.1;
+      popDelta = 0.2;
+
+      setBubbles([
+        {
+          id: bubbleIdRef.current++,
+          text: isHappy
+            ? `👍 +${earnedFromCup}B`
+            : `${mode === 'hot' ? '☕' : '🧊'} +${earnedFromCup}B`,
+          positive: true,
+        },
+      ]);
+    }
+
+    setSave((curr) => ({
+      ...curr,
+      beansBalance: Math.max(0, curr.beansBalance + earnedFromCup - spendOnRestock),
+      ingredients: nextIng,
+      reputation: Math.max(5, Math.min(100, Math.round((curr.reputation + repDelta) * 10) / 10)),
+      popularity: Math.max(5, Math.min(100, Math.round((curr.popularity + popDelta) * 10) / 10)),
+      totalCupsSold: curr.totalCupsSold + cupSold,
+      totalProfit: curr.totalProfit + earnedFromCup,
+      lastActiveAt: new Date().toISOString(),
+    }));
+  }, []);
+
+  // REAL-TIME IDLE GAME LOOP (1-second heartbeat for day cycle & branch passive income)
   useEffect(() => {
     let cloudSyncCounter = 0;
 
     const timer = window.setInterval(() => {
       const s = saveRef.current;
-      const w = weatherRef.current;
-      const n = newsRef.current;
-      const loc = LOCATIONS.find((l) => l.id === s.locationId) ?? LOCATIONS[0];
-      const mode: ServeMode = s.recipe.mode ?? 'cold';
       const mult = 1 + s.prestigeLevel * 0.5;
-      const hasEspresso = s.upgrades.includes('espresso');
-      const hasPromo = s.upgrades.includes('promo');
-      const hasCanopy = s.upgrades.includes('canopy');
-      const hasCooler = s.upgrades.includes('cooler');
-      const isRush = rushRef.current > 0;
 
       // 1. Rush timers
       setRushSecLeft((r) => (r > 0 ? r - 1 : 0));
@@ -421,9 +519,9 @@ export function App() {
             let nextLocId = curr.locationId;
             let rent = currLoc.rent;
             if (curr.beansBalance < rent) {
-              nextLocId = 'roadside';
+              nextLocId = 'smallstore';
               rent = 0;
-              setStatusMsg('BEANS kurang untuk sewa! Kedai pindah ke Pinggir Jalan.');
+              setStatusMsg('BEANS kurang untuk sewa! Kedai pindah ke Kedai Ruko.');
             } else {
               setStatusMsg(`Hari ${curr.day + 1}: ${nextW.emoji} ${nextW.label}!`);
             }
@@ -451,102 +549,10 @@ export function App() {
       const wholeBranchBeans = Math.floor(branchFracRef.current);
       if (wholeBranchBeans > 0) {
         branchFracRef.current -= wholeBranchBeans;
-      }
-
-      // 4. Customer arrival cadence
-      const modeDemand = getWeatherDemandForMode(w, mode);
-      const weatherFactor =
-        w.id === 'rainy' && loc.rainResistant ? Math.max(modeDemand, 0.95) : modeDemand;
-      const newsBoost = n.targetLocationId === loc.id && n.trafficBoost ? n.trafficBoost : 1;
-      const promoBoost = hasPromo ? 1.3 : 1;
-      const espressoSpeed = hasEspresso ? 1.4 : 1;
-      const rushBoost = isRush ? 2 : 1;
-      const demandScore =
-        (loc.baseCustomers / 22) * weatherFactor * newsBoost * promoBoost * espressoSpeed * rushBoost;
-      const secPerCustomer = Math.max(0.85, Math.min(3.5, 2.5 / Math.max(0.4, demandScore)));
-
-      customerAccRef.current += 1;
-      let earnedFromCup = 0;
-      let cupSold = 0;
-      let repDelta = 0;
-      let popDelta = 0;
-      const nextIng = { ...s.ingredients };
-      let spendOnRestock = 0;
-
-      if (customerAccRef.current >= secPerCustomer) {
-        customerAccRef.current -= secPerCustomer;
-
-        // Auto-Restock check
-        if (s.autoRestock) {
-          const discount = hasCooler ? 0.75 : 1;
-          for (const item of SHOP_ITEMS) {
-            const need = item.key === 'cups' ? 1 : s.recipe[item.key];
-            if (nextIng[item.key] < need) {
-              const cost = Math.round(item.unitCost * discount);
-              if (s.beansBalance - spendOnRestock >= cost) {
-                nextIng[item.key] += item.unitAmt;
-                spendOnRestock += cost;
-              }
-            }
-          }
-        }
-
-        const canMake =
-          nextIng.coffee >= s.recipe.coffee &&
-          nextIng.milk >= s.recipe.milk &&
-          nextIng.sugar >= s.recipe.sugar &&
-          nextIng.cups >= 1;
-
-        const maxWilling =
-          loc.idealPrice * (hasCanopy ? 1.15 : 1) * (0.95 + s.reputation / 200);
-        const priceOk = s.pricePerCup <= maxWilling * (0.95 + Math.random() * 0.4);
-        const queueSkip = !hasEspresso && Math.random() < 0.09;
-
-        if (!canMake) {
-          // Emergency basic coffee fallback so idle game never soft-locks
-          earnedFromCup = Math.max(2, Math.round(3 * mult));
-          cupSold = 1;
-          setBubbles([{ id: bubbleIdRef.current++, text: `☕ +${earnedFromCup}B`, positive: true }]);
-        } else if (queueSkip) {
-          repDelta = -0.2;
-          setBubbles([{ id: bubbleIdRef.current++, text: '😠 Antrean Lama!', positive: false }]);
-        } else if (!priceOk) {
-          repDelta = -0.2;
-          setBubbles([{ id: bubbleIdRef.current++, text: '😠 Kemahalan!', positive: false }]);
-        } else {
-          nextIng.coffee -= s.recipe.coffee;
-          nextIng.milk -= s.recipe.milk;
-          nextIng.sugar -= s.recipe.sugar;
-          nextIng.cups -= 1;
-
-          earnedFromCup = Math.max(1, Math.round(s.pricePerCup * mult));
-          cupSold = 1;
-          const evalRes = evaluateRecipeScore(s.recipe);
-          const isHappy = evalRes.score >= 0.78 && Math.random() < evalRes.score;
-          repDelta = isHappy ? 0.3 : 0.1;
-          popDelta = 0.2;
-
-          setBubbles([
-            {
-              id: bubbleIdRef.current++,
-              text: isHappy
-                ? `👍 +${earnedFromCup}B`
-                : `${mode === 'hot' ? '☕' : '🧊'} +${earnedFromCup}B`,
-              positive: true,
-            },
-          ]);
-        }
-      }
-
-      if (wholeBranchBeans > 0 || earnedFromCup > 0 || spendOnRestock > 0 || repDelta !== 0) {
         setSave((curr) => ({
           ...curr,
-          beansBalance: Math.max(0, curr.beansBalance + wholeBranchBeans + earnedFromCup - spendOnRestock),
-          ingredients: nextIng,
-          reputation: Math.max(5, Math.min(100, Math.round((curr.reputation + repDelta) * 10) / 10)),
-          popularity: Math.max(5, Math.min(100, Math.round((curr.popularity + popDelta) * 10) / 10)),
-          totalCupsSold: curr.totalCupsSold + cupSold,
-          totalProfit: curr.totalProfit + wholeBranchBeans + earnedFromCup,
+          beansBalance: curr.beansBalance + wholeBranchBeans,
+          totalProfit: curr.totalProfit + wholeBranchBeans,
           lastActiveAt: new Date().toISOString(),
         }));
       }
@@ -708,6 +714,8 @@ export function App() {
           progress={(daySec / DAY_DURATION_SEC) * 100}
           bubbles={bubbles}
           cupsLeftEstimate={maxCupsPossible}
+          serveIntervalSec={serveIntervalSec}
+          onServeCustomer={serveOneCustomer}
         />
 
         {/* Floating Pixel Top HUD */}

@@ -11,7 +11,7 @@ create table if not exists lemonade.saves (
   beans_balance integer not null default 150,
   reputation numeric not null default 20,
   popularity numeric not null default 15,
-  location_id text not null default 'roadside',
+  location_id text not null default 'smallstore',
   ingredients jsonb not null default '{"coffee": 12, "milk": 12, "sugar": 16, "cups": 20}'::jsonb,
   recipe jsonb not null default '{"coffee": 2, "milk": 2, "sugar": 2}'::jsonb,
   price_per_cup integer not null default 9,
