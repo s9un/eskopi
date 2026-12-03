@@ -46,8 +46,10 @@ export function SaweriaModal({ open, username, onClose }: SaweriaModalProps) {
           </div>
           <h2 className="font-display mt-3 text-2xl font-bold text-white">Top-Up BEANS</h2>
           <p className="mt-1 text-xs leading-relaxed text-slate-300">
-            Tambah modal kedai kopi Anda lewat <strong className="text-amber-300">Saweria.co</strong>.
-            Konversi: <strong className="text-white">Rp 1.000 = 100 BEANS</strong>.
+            Top-up <strong className="text-amber-300">BEANS</strong> lewat{' '}
+            <strong className="text-amber-300">Saweria.co</strong> untuk ditukar ke BCoin (1 BEANS =
+            10 BCoin) atau beli booster kedai. Konversi:{' '}
+            <strong className="text-white">Rp 1.000 = 100 BEANS</strong>.
           </p>
         </div>
 

@@ -9,5 +9,5 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
   ? createClient(supabaseUrl!, supabaseAnonKey!)
   : null;
 
-// Isolated schema client for Lemonade Tycoon (`lemonade.saves`, `lemonade.get_leaderboard`)
-export const supabaseLemonade = supabase ? supabase.schema('lemonade') : null;
+// Isolated schema client for ES KOPI (`eskopi.saves`, `eskopi.get_leaderboard`)
+export const supabaseEskopi = supabase ? supabase.schema('eskopi') : null;

@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Crown, X } from 'lucide-react';
-import { supabaseLemonade } from '../lib/supabase';
+import { supabaseEskopi } from '../lib/supabase';
 
 interface LeaderboardRow {
   username: string;
-  beans_balance: number;
+  bcoin_balance: number;
   day: number;
   total_cups_sold: number;
 }
@@ -23,9 +23,9 @@ export function LeaderboardModal({
   const [rows, setRows] = useState<LeaderboardRow[] | null>(null);
 
   useEffect(() => {
-    if (!open || !supabaseLemonade) return;
+    if (!open || !supabaseEskopi) return;
     let active = true;
-    supabaseLemonade.rpc('get_leaderboard').then(({ data }) => {
+    supabaseEskopi.rpc('get_leaderboard').then(({ data }) => {
       if (!active) return;
       setRows((data as LeaderboardRow[]) ?? []);
     });
@@ -52,7 +52,7 @@ export function LeaderboardModal({
             </div>
             <div>
               <h2 className="font-display text-sm font-bold text-amber-300">LEADERBOARD</h2>
-              <p className="text-[11px] text-slate-400">Peringkat berdasarkan saldo BEANS</p>
+              <p className="text-[11px] text-slate-400">Peringkat berdasarkan saldo BCoin</p>
             </div>
           </div>
 
@@ -92,7 +92,7 @@ export function LeaderboardModal({
                     </div>
                   </div>
                   <span className="font-display text-sm font-bold text-amber-300">
-                    {row.beans_balance.toLocaleString()} BEANS
+                    {(row.bcoin_balance ?? 0).toLocaleString()} BCoin
                   </span>
                 </div>
               );

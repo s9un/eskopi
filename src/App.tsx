@@ -3,9 +3,11 @@ import type { User } from '@supabase/supabase-js';
 import {
   ChevronLeft,
   ChevronRight,
+  CloudSun,
   Coins,
   Crown,
   Flame,
+  Gem,
   LogIn,
   LogOut,
   MapPin,
@@ -15,6 +17,7 @@ import {
   Sliders,
   Sparkles,
   Trophy,
+  Zap,
 } from 'lucide-react';
 import { AuthModal } from './components/AuthModal';
 import { LeaderboardModal } from './components/LeaderboardModal';
@@ -33,31 +36,39 @@ import {
   rollDailyNews,
   rollWeather,
   UPGRADES,
+  WEATHERS,
   type CareerTier,
   type DailyNews,
   type Ingredients,
   type Recipe,
   type ServeMode,
+  type WeatherId,
   type WeatherInfo,
 } from './data/gameData';
-import { supabase, supabaseLemonade } from './lib/supabase';
+import { supabase, supabaseEskopi } from './lib/supabase';
 
 const LOCAL_SAVE_KEY = 'eskopi-save-v1';
 const DAY_DURATION_SEC = 120;
 const RUSH_DURATION_SEC = 30;
 const RUSH_COOLDOWN_SEC = 60;
+const BEANS_TO_BCOIN_RATE = 10; // Rp 1.000 = 100 BEANS = 1.000 BCoin
+const INCOME_BOOST_DURATION_SEC = 300; // 5 menit
+const INCOME_BOOST_COST_BEANS = 25;
+const INSTANT_RUSH_COST_BEANS = 10;
+const CHANGE_WEATHER_COST_BEANS = 15;
 
-type PrepTab = 'shop' | 'recipe' | 'location' | 'upgrades';
+type PrepTab = 'shop' | 'recipe' | 'location' | 'upgrades' | 'beans';
 type ExpansionSubTab = 'upgrade' | 'branch' | 'career';
 
 interface OfflineReport {
   seconds: number;
-  beansEarned: number;
+  bcoinEarned: number;
 }
 
 interface SaveState {
   day: number;
   beansBalance: number;
+  bcoinBalance: number;
   reputation: number;
   popularity: number;
   locationId: string;
@@ -77,7 +88,8 @@ interface SaveState {
 
 const DEFAULT_SAVE: SaveState = {
   day: 1,
-  beansBalance: 150,
+  beansBalance: 0,
+  bcoinBalance: 150,
   reputation: 20,
   popularity: 15,
   locationId: 'smallstore',
@@ -161,9 +173,10 @@ export function App() {
   const [daySec, setDaySec] = useState(0);
   const [bubbles, setBubbles] = useState<SimEventBubble[]>([]);
 
-  // Active Rush Hour Boost
+  // Active Rush Hour & BEANS Boosters
   const [rushSecLeft, setRushSecLeft] = useState(0);
   const [rushCooldown, setRushCooldown] = useState(0);
+  const [incomeBoostSecLeft, setIncomeBoostSecLeft] = useState(0);
 
   // Modals
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -177,6 +190,7 @@ export function App() {
   const weatherRef = useRef(weather);
   const newsRef = useRef(news);
   const rushRef = useRef(rushSecLeft);
+  const incomeBoostRef = useRef(incomeBoostSecLeft);
   const userRef = useRef(user);
 
   useEffect(() => {
@@ -184,8 +198,9 @@ export function App() {
     weatherRef.current = weather;
     newsRef.current = news;
     rushRef.current = rushSecLeft;
+    incomeBoostRef.current = incomeBoostSecLeft;
     userRef.current = user;
-  }, [save, weather, news, rushSecLeft, user]);
+  }, [save, weather, news, rushSecLeft, incomeBoostSecLeft, user]);
 
   const branchFracRef = useRef(0);
   const bubbleIdRef = useRef(1);
@@ -239,15 +254,16 @@ export function App() {
     }
   }, [save, user]);
 
-  // Sync cloud save to `lemonade.saves`
+  // Sync cloud save to `eskopi.saves`
   const persistCloudSave = useCallback(
     async (next: SaveState, loggedUser: User | null) => {
-      if (!supabaseLemonade || !loggedUser) return;
-      await supabaseLemonade.from('saves').upsert(
+      if (!supabaseEskopi || !loggedUser) return;
+      await supabaseEskopi.from('saves').upsert(
         {
           user_id: loggedUser.id,
           day: next.day,
           beans_balance: next.beansBalance,
+          bcoin_balance: next.bcoinBalance,
           reputation: next.reputation,
           popularity: next.popularity,
           location_id: next.locationId,
@@ -285,16 +301,16 @@ export function App() {
     const mult = 1 + (loaded.prestigeLevel ?? 0) * 0.5;
     const branchPerMin = getTotalBranchIncomePerMin(loaded.branches ?? {}) * mult;
     const shopPerMin = Math.max(8, Math.round(loc.baseCustomers * 0.35 * loaded.pricePerCup * mult));
-    const beansEarned = Math.floor(((branchPerMin + shopPerMin) / 60) * elapsed * 0.6);
+    const bcoinEarned = Math.floor(((branchPerMin + shopPerMin) / 60) * elapsed * 0.6);
 
-    if (beansEarned > 0) {
-      setOfflineReport({ seconds: elapsed, beansEarned });
+    if (bcoinEarned > 0) {
+      setOfflineReport({ seconds: elapsed, bcoinEarned });
     }
 
     return {
       ...loaded,
-      beansBalance: loaded.beansBalance + beansEarned,
-      totalProfit: loaded.totalProfit + beansEarned,
+      bcoinBalance: loaded.bcoinBalance + bcoinEarned,
+      totalProfit: loaded.totalProfit + bcoinEarned,
       lastActiveAt: new Date().toISOString(),
     };
   }, []);
@@ -308,7 +324,7 @@ export function App() {
 
   const syncUserData = useCallback(
     async (loggedUser: User) => {
-      if (!supabase || !supabaseLemonade) return;
+      if (!supabase || !supabaseEskopi) return;
 
       const { data: existingProfile } = await supabase
         .from('profiles')
@@ -331,7 +347,7 @@ export function App() {
       setUsername(currentUsername);
       setUsernameModalOpen(!currentUsername);
 
-      const { data: cloudSave } = await supabaseLemonade
+      const { data: cloudSave } = await supabaseEskopi
         .from('saves')
         .select('*')
         .eq('user_id', loggedUser.id)
@@ -340,7 +356,8 @@ export function App() {
       if (cloudSave) {
         const loaded: SaveState = {
           day: Number(cloudSave.day ?? 1),
-          beansBalance: Number(cloudSave.beans_balance ?? 150),
+          beansBalance: Number(cloudSave.beans_balance ?? 0),
+          bcoinBalance: Number(cloudSave.bcoin_balance ?? 150),
           reputation: Number(cloudSave.reputation ?? 20),
           popularity: Number(cloudSave.popularity ?? 15),
           locationId: sanitizeLocationId(String(cloudSave.location_id ?? 'roadside')),
@@ -361,7 +378,7 @@ export function App() {
         setSave(withOffline);
         persistCloudSave(withOffline, loggedUser);
       } else {
-        await supabaseLemonade.from('saves').insert({ user_id: loggedUser.id });
+        await supabaseEskopi.from('saves').insert({ user_id: loggedUser.id });
       }
     },
     [applyOfflineProgress, persistCloudSave]
@@ -411,7 +428,8 @@ export function App() {
     const s = saveRef.current;
     const loc = LOCATIONS.find((l) => l.id === s.locationId) ?? LOCATIONS[0];
     const mode: ServeMode = s.recipe.mode ?? 'cold';
-    const mult = 1 + s.prestigeLevel * 0.5;
+    const incomeMult = incomeBoostRef.current > 0 ? 2 : 1;
+    const mult = (1 + s.prestigeLevel * 0.5) * incomeMult;
     const hasEspresso = s.upgrades.includes('espresso');
     const hasCanopy = s.upgrades.includes('canopy');
     const hasCooler = s.upgrades.includes('cooler');
@@ -429,7 +447,7 @@ export function App() {
         const need = item.key === 'cups' ? 1 : s.recipe[item.key];
         if (nextIng[item.key] < need) {
           const cost = Math.round(item.unitCost * discount);
-          if (s.beansBalance - spendOnRestock >= cost) {
+          if (s.bcoinBalance - spendOnRestock >= cost) {
             nextIng[item.key] += item.unitAmt;
             spendOnRestock += cost;
           }
@@ -451,7 +469,7 @@ export function App() {
     if (!canMake) {
       earnedFromCup = Math.max(2, Math.round(3 * mult));
       cupSold = 1;
-      setBubbles([{ id: bubbleIdRef.current++, text: `☕ +${earnedFromCup}B`, positive: true }]);
+      setBubbles([{ id: bubbleIdRef.current++, text: `☕ +${earnedFromCup} BC`, positive: true }]);
     } else if (queueSkip) {
       repDelta = -0.2;
       setBubbles([{ id: bubbleIdRef.current++, text: '😠 Antrean Lama!', positive: false }]);
@@ -475,8 +493,8 @@ export function App() {
         {
           id: bubbleIdRef.current++,
           text: isHappy
-            ? `👍 +${earnedFromCup}B`
-            : `${mode === 'hot' ? '☕' : '🧊'} +${earnedFromCup}B`,
+            ? `👍 +${earnedFromCup} BC`
+            : `${mode === 'hot' ? '☕' : '🧊'} +${earnedFromCup} BC`,
           positive: true,
         },
       ]);
@@ -484,7 +502,7 @@ export function App() {
 
     setSave((curr) => ({
       ...curr,
-      beansBalance: Math.max(0, curr.beansBalance + earnedFromCup - spendOnRestock),
+      bcoinBalance: Math.max(0, curr.bcoinBalance + earnedFromCup - spendOnRestock),
       ingredients: nextIng,
       reputation: Math.max(5, Math.min(100, Math.round((curr.reputation + repDelta) * 10) / 10)),
       popularity: Math.max(5, Math.min(100, Math.round((curr.popularity + popDelta) * 10) / 10)),
@@ -500,11 +518,13 @@ export function App() {
 
     const timer = window.setInterval(() => {
       const s = saveRef.current;
-      const mult = 1 + s.prestigeLevel * 0.5;
+      const incomeMult = incomeBoostRef.current > 0 ? 2 : 1;
+      const mult = (1 + s.prestigeLevel * 0.5) * incomeMult;
 
-      // 1. Rush timers
+      // 1. Rush & BEANS booster timers
       setRushSecLeft((r) => (r > 0 ? r - 1 : 0));
       setRushCooldown((c) => (c > 0 ? c - 1 : 0));
+      setIncomeBoostSecLeft((b) => (b > 0 ? b - 1 : 0));
 
       // 2. Day progression (every DAY_DURATION_SEC = 120s)
       setDaySec((prev) => {
@@ -518,10 +538,10 @@ export function App() {
             const currLoc = LOCATIONS.find((l) => l.id === curr.locationId) ?? LOCATIONS[0];
             let nextLocId = curr.locationId;
             let rent = currLoc.rent;
-            if (curr.beansBalance < rent) {
+            if (curr.bcoinBalance < rent) {
               nextLocId = 'smallstore';
               rent = 0;
-              setStatusMsg('BEANS kurang untuk sewa! Kedai pindah ke Kedai Ruko.');
+              setStatusMsg('BCoin kurang untuk sewa! Kedai pindah ke Kedai Ruko.');
             } else {
               setStatusMsg(`Hari ${curr.day + 1}: ${nextW.emoji} ${nextW.label}!`);
             }
@@ -533,7 +553,7 @@ export function App() {
               ...curr,
               day: curr.day + 1,
               locationId: nextLocId,
-              beansBalance: Math.max(0, curr.beansBalance - rent),
+              bcoinBalance: Math.max(0, curr.bcoinBalance - rent),
               recipe: curr.autoServeMode ? { ...curr.recipe, mode: autoMode } : curr.recipe,
               lastActiveAt: new Date().toISOString(),
             };
@@ -546,13 +566,13 @@ export function App() {
       // 3. Continuous Branch Passive Income
       const branchPerSec = (getTotalBranchIncomePerMin(s.branches) * mult) / 60;
       branchFracRef.current += branchPerSec;
-      const wholeBranchBeans = Math.floor(branchFracRef.current);
-      if (wholeBranchBeans > 0) {
-        branchFracRef.current -= wholeBranchBeans;
+      const wholeBranchCoins = Math.floor(branchFracRef.current);
+      if (wholeBranchCoins > 0) {
+        branchFracRef.current -= wholeBranchCoins;
         setSave((curr) => ({
           ...curr,
-          beansBalance: curr.beansBalance + wholeBranchBeans,
-          totalProfit: curr.totalProfit + wholeBranchBeans,
+          bcoinBalance: curr.bcoinBalance + wholeBranchCoins,
+          totalProfit: curr.totalProfit + wholeBranchCoins,
           lastActiveAt: new Date().toISOString(),
         }));
       }
@@ -588,14 +608,13 @@ export function App() {
 
   const buyIngredient = (key: keyof Ingredients, amount: number, rawCost: number) => {
     const cost = getDiscountedCost(rawCost);
-    if (save.beansBalance < cost) {
-      setStatusMsg('BEANS tidak cukup!');
-      if (user) setSaweriaModalOpen(true);
+    if (save.bcoinBalance < cost) {
+      setStatusMsg('BCoin tidak cukup!');
       return;
     }
     const next: SaveState = {
       ...save,
-      beansBalance: save.beansBalance - cost,
+      bcoinBalance: save.bcoinBalance - cost,
       ingredients: { ...save.ingredients, [key]: save.ingredients[key] + amount },
     };
     setSave(next);
@@ -604,14 +623,13 @@ export function App() {
 
   const buyUpgrade = (id: string, cost: number) => {
     if (save.upgrades.includes(id)) return;
-    if (save.beansBalance < cost) {
-      setStatusMsg('BEANS tidak cukup untuk upgrade!');
-      if (user) setSaweriaModalOpen(true);
+    if (save.bcoinBalance < cost) {
+      setStatusMsg('BCoin tidak cukup untuk upgrade!');
       return;
     }
     const next: SaveState = {
       ...save,
-      beansBalance: save.beansBalance - cost,
+      bcoinBalance: save.bcoinBalance - cost,
       upgrades: [...save.upgrades, id],
     };
     setSave(next);
@@ -625,27 +643,26 @@ export function App() {
     const currLvl = save.branches[branchId] ?? 0;
     if (currLvl >= MAX_BRANCH_LEVEL) return;
     const cost = getBranchCost(branch, currLvl);
-    if (save.beansBalance < cost) {
-      setStatusMsg(`BEANS tidak cukup! Butuh ${cost.toLocaleString()} BEANS.`);
-      if (user) setSaweriaModalOpen(true);
+    if (save.bcoinBalance < cost) {
+      setStatusMsg(`BCoin tidak cukup! Butuh ${cost.toLocaleString()} BCoin.`);
       return;
     }
     const next: SaveState = {
       ...save,
-      beansBalance: save.beansBalance - cost,
+      bcoinBalance: save.bcoinBalance - cost,
       branches: { ...save.branches, [branchId]: currLvl + 1 },
     };
     setSave(next);
     persistCloudSave(next, user);
     setStatusMsg(
       currLvl === 0
-        ? `${branch.name} dibuka! (+${branch.incomePerMinPerLevel}B/mnt)`
+        ? `${branch.name} dibuka! (+${branch.incomePerMinPerLevel} BC/mnt)`
         : `${branch.name} naik ke Lv.${currLvl + 1}!`
     );
   };
 
   const isTierMet = (t: CareerTier) =>
-    save.beansBalance >= t.reqBeans &&
+    save.bcoinBalance >= t.reqBeans &&
     save.totalCupsSold >= t.reqCups &&
     save.upgrades.length >= t.reqUpgrades &&
     ownedBranchCount >= t.reqBranches &&
@@ -655,12 +672,12 @@ export function App() {
     if (save.claimedTiers.includes(t.tier) || !isTierMet(t)) return;
     const next: SaveState = {
       ...save,
-      beansBalance: save.beansBalance + t.rewardBeans,
+      bcoinBalance: save.bcoinBalance + t.rewardBeans,
       claimedTiers: [...save.claimedTiers, t.tier],
     };
     setSave(next);
     persistCloudSave(next, user);
-    setStatusMsg(`Target "${t.title}" tercapai! +${t.rewardBeans.toLocaleString()} BEANS!`);
+    setStatusMsg(`Target "${t.title}" tercapai! +${t.rewardBeans.toLocaleString()} BCoin!`);
     if (t.isEndGame) setShowVictoryModal(true);
   };
 
@@ -668,6 +685,7 @@ export function App() {
     if (!save.claimedTiers.includes(6)) return;
     const next: SaveState = {
       ...DEFAULT_SAVE,
+      beansBalance: save.beansBalance,
       prestigeLevel: save.prestigeLevel + 1,
       totalCupsSold: save.totalCupsSold,
       totalProfit: save.totalProfit,
@@ -676,7 +694,81 @@ export function App() {
     setSave(next);
     persistCloudSave(next, user);
     setShowVictoryModal(false);
-    setStatusMsg(`Prestige Lv.${next.prestigeLevel}! Bonus Permanen +${next.prestigeLevel * 50}% BEANS!`);
+    setStatusMsg(`Prestige Lv.${next.prestigeLevel}! Bonus Permanen +${next.prestigeLevel * 50}% BCoin!`);
+  };
+
+  const convertBeansToBCoin = (beansCost: number) => {
+    if (beansCost <= 0 || save.beansBalance < beansCost) {
+      setStatusMsg('BEANS tidak cukup! Top-up dulu lewat Saweria.');
+      if (user) setSaweriaModalOpen(true);
+      return;
+    }
+    const bcoinGained = beansCost * BEANS_TO_BCOIN_RATE;
+    const next: SaveState = {
+      ...save,
+      beansBalance: save.beansBalance - beansCost,
+      bcoinBalance: save.bcoinBalance + bcoinGained,
+    };
+    setSave(next);
+    persistCloudSave(next, user);
+    setStatusMsg(`💎 ${beansCost} BEANS ditukar jadi +${bcoinGained.toLocaleString()} BCoin!`);
+  };
+
+  const buyIncomeBoost = () => {
+    if (save.beansBalance < INCOME_BOOST_COST_BEANS) {
+      setStatusMsg('BEANS tidak cukup untuk Turbo 2x!');
+      if (user) setSaweriaModalOpen(true);
+      return;
+    }
+    const next: SaveState = {
+      ...save,
+      beansBalance: save.beansBalance - INCOME_BOOST_COST_BEANS,
+    };
+    setSave(next);
+    persistCloudSave(next, user);
+    setIncomeBoostSecLeft((sec) => sec + INCOME_BOOST_DURATION_SEC);
+    setStatusMsg('⚡ Turbo Pendapatan 2x aktif selama 5 menit!');
+  };
+
+  const buyInstantRush = () => {
+    if (save.beansBalance < INSTANT_RUSH_COST_BEANS) {
+      setStatusMsg('BEANS tidak cukup untuk Instan Rush Hour!');
+      if (user) setSaweriaModalOpen(true);
+      return;
+    }
+    const next: SaveState = {
+      ...save,
+      beansBalance: save.beansBalance - INSTANT_RUSH_COST_BEANS,
+    };
+    setSave(next);
+    persistCloudSave(next, user);
+    setRushSecLeft(RUSH_DURATION_SEC);
+    setRushCooldown(0);
+    setStatusMsg('🔥 Instan Rush Hour 2x Pembeli aktif!');
+  };
+
+  const changeWeatherWithBeans = (targetId: WeatherId) => {
+    if (weather.id === targetId) {
+      setStatusMsg(`Cuaca saat ini sudah ${weather.label}.`);
+      return;
+    }
+    if (save.beansBalance < CHANGE_WEATHER_COST_BEANS) {
+      setStatusMsg('BEANS tidak cukup untuk ubah cuaca!');
+      if (user) setSaweriaModalOpen(true);
+      return;
+    }
+    const nextW = WEATHERS[targetId];
+    const autoMode: ServeMode =
+      nextW.id === 'rainy' || nextW.id === 'cloudy' ? 'hot' : 'cold';
+    const next: SaveState = {
+      ...save,
+      beansBalance: save.beansBalance - CHANGE_WEATHER_COST_BEANS,
+      recipe: save.autoServeMode ? { ...save.recipe, mode: autoMode } : save.recipe,
+    };
+    setSave(next);
+    persistCloudSave(next, user);
+    setWeather(nextW);
+    setStatusMsg(`${nextW.emoji} Cuaca diubah menjadi ${nextW.label}!`);
   };
 
   const triggerRushHour = () => {
@@ -721,39 +813,61 @@ export function App() {
         {/* Floating Pixel Top HUD */}
         <header className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between gap-2 p-2.5">
           <div className="pointer-events-auto flex flex-col gap-1.5">
-            <div className="pixel-box flex w-fit items-center gap-1.5 bg-[#1a1412] px-2.5 py-1 text-[11px] font-bold text-amber-300">
-              <Coins className="h-3.5 w-3.5" />
-              <span>{save.beansBalance.toLocaleString()}</span>
-              {save.prestigeLevel > 0 && (
-                <span className="bg-purple-500/30 px-1 text-[9px] text-purple-200">
-                  x{prestigeMultiplier.toFixed(1)}
-                </span>
-              )}
-              {user && (
-                <button
-                  onClick={() => setSaweriaModalOpen(true)}
-                  className="pixel-btn ml-0.5 bg-amber-400 px-1.5 py-0.2 text-[10px] font-extrabold text-slate-950"
-                  title="Top-Up BEANS"
-                >
-                  +
-                </button>
-              )}
-            </div>
-
-            <div className="pixel-panel flex w-fit items-center gap-2 bg-[#1a1412]/95 px-2 py-0.5 text-[10px] font-bold text-amber-100">
-              <span>☕{save.ingredients.coffee}</span>
-              <span>🥛{save.ingredients.milk}</span>
-              <span>🍯{save.ingredients.sugar}</span>
-              <span>🥤{save.ingredients.cups}</span>
-            </div>
-
-            {ownedBranchCount > 0 && (
-              <div className="pixel-panel flex w-fit items-center gap-1 bg-[#1a1412]/95 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
-                <span>
-                  🏪 {ownedBranchCount} (+{branchIncomePerMin.toLocaleString()}B/mnt)
-                </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="pixel-box flex w-fit items-center gap-1.5 bg-[#1a1412] px-2.5 py-1 text-[11px] font-bold text-amber-300">
+                <Coins className="h-3.5 w-3.5" />
+                <span>{save.bcoinBalance.toLocaleString()} BC</span>
+                {save.prestigeLevel > 0 && (
+                  <span className="bg-purple-500/30 px-1 text-[9px] text-purple-200">
+                    x{prestigeMultiplier.toFixed(1)}
+                  </span>
+                )}
               </div>
-            )}
+
+              <div className="pixel-box flex w-fit items-center gap-1.5 bg-[#1a1412] px-2.5 py-1 text-[11px] font-bold text-cyan-300">
+                <button
+                  onClick={() => setPrepTab('beans')}
+                  className="flex items-center gap-1 hover:text-cyan-200"
+                  title="Buka menu BEANS"
+                >
+                  <Gem className="h-3.5 w-3.5 text-cyan-400" />
+                  <span>{save.beansBalance.toLocaleString()} BEANS</span>
+                </button>
+                {user && (
+                  <button
+                    onClick={() => setSaweriaModalOpen(true)}
+                    className="pixel-btn ml-0.5 bg-cyan-400 px-1.5 py-0.2 text-[10px] font-extrabold text-slate-950"
+                    title="Top-Up BEANS"
+                  >
+                    +
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="pixel-panel flex w-fit items-center gap-2 bg-[#1a1412]/95 px-2 py-0.5 text-[10px] font-bold text-amber-100">
+                <span>☕{save.ingredients.coffee}</span>
+                <span>🥛{save.ingredients.milk}</span>
+                <span>🍯{save.ingredients.sugar}</span>
+                <span>🥤{save.ingredients.cups}</span>
+              </div>
+
+              {incomeBoostSecLeft > 0 && (
+                <div className="pixel-panel flex w-fit items-center gap-1 bg-purple-950/95 px-2 py-0.5 text-[10px] font-bold text-purple-200">
+                  <Zap className="h-3 w-3 text-amber-300" />
+                  <span>2x ({incomeBoostSecLeft}d)</span>
+                </div>
+              )}
+
+              {ownedBranchCount > 0 && (
+                <div className="pixel-panel flex w-fit items-center gap-1 bg-[#1a1412]/95 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                  <span>
+                    🏪 {ownedBranchCount} (+{branchIncomePerMin.toLocaleString()} BC/mnt)
+                  </span>
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="pointer-events-auto flex items-center gap-1.5">
@@ -810,7 +924,7 @@ export function App() {
             </span>
           </div>
           <span className="pixel-panel shrink-0 bg-emerald-950 px-2 py-0.5 font-bold text-emerald-300">
-            {serveMode === 'hot' ? '☕' : '🧊'} {save.pricePerCup}B
+            {serveMode === 'hot' ? '☕' : '🧊'} {save.pricePerCup} BC
           </span>
         </div>
 
@@ -856,13 +970,13 @@ export function App() {
                           onClick={() => buyIngredient(item.key, item.unitAmt, item.unitCost)}
                           className="pixel-btn bg-amber-500/25 px-2.5 py-1.5 text-[11px] font-bold text-amber-200"
                         >
-                          +{item.unitAmt} ({uCost}B)
+                          +{item.unitAmt} ({uCost} BC)
                         </button>
                         <button
                           onClick={() => buyIngredient(item.key, item.bulkAmt, item.bulkCost)}
                           className="pixel-btn bg-emerald-500/25 px-2.5 py-1.5 text-[11px] font-bold text-emerald-200"
                         >
-                          +{item.bulkAmt} ({bCost}B)
+                          +{item.bulkAmt} ({bCost} BC)
                         </button>
                       </div>
                     </div>
@@ -958,7 +1072,7 @@ export function App() {
                 <div>
                   <p className="text-xs font-bold text-white">💰 Harga Jual / Gelas</p>
                   <p className="text-[10px] text-slate-300">
-                    Saran {activeLocation.name}: ~{activeLocation.idealPrice}B
+                    Saran {activeLocation.name}: ~{activeLocation.idealPrice} BC
                   </p>
                 </div>
                 <div className="flex items-center gap-3">
@@ -968,8 +1082,8 @@ export function App() {
                   >
                     -
                   </button>
-                  <span className="w-10 text-center text-sm font-bold text-amber-300">
-                    {save.pricePerCup}B
+                  <span className="w-12 text-center text-sm font-bold text-amber-300">
+                    {save.pricePerCup} BC
                   </span>
                   <button
                     onClick={() => setSave((s) => ({ ...s, pricePerCup: Math.min(45, s.pricePerCup + 1) }))}
@@ -999,7 +1113,7 @@ export function App() {
                       {activeLocation.emoji} {activeLocation.name}
                     </p>
                     <span className="pixel-panel bg-[#140f0d] px-2 py-0.5 text-[11px] font-bold text-amber-300">
-                      {activeLocation.rent === 0 ? 'Gratis' : `${activeLocation.rent}B/hari`}
+                      {activeLocation.rent === 0 ? 'Gratis' : `${activeLocation.rent} BC/hari`}
                     </span>
                   </div>
                   <p className="mt-1 text-[11px] text-slate-300">{activeLocation.description}</p>
@@ -1101,7 +1215,7 @@ export function App() {
                             owned ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-400 text-slate-950'
                           }`}
                         >
-                          {owned ? 'Dimiliki' : `${upg.cost}B`}
+                          {owned ? 'Dimiliki' : `${upg.cost} BC`}
                         </button>
                       </div>
                     );
@@ -1114,7 +1228,7 @@ export function App() {
                   <div className="pixel-panel flex items-center justify-between bg-emerald-950/40 px-3 py-2 text-[11px]">
                     <span className="text-emerald-200">Pemasukan Pasif Cabang:</span>
                     <strong className="text-emerald-300">
-                      +{branchIncomePerMin.toLocaleString()} BEANS/menit
+                      +{branchIncomePerMin.toLocaleString()} BCoin/menit
                     </strong>
                   </div>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -1135,7 +1249,7 @@ export function App() {
                               </span>
                             </p>
                             <p className="mt-0.5 text-[10px] text-slate-300">
-                              +{Math.round(b.incomePerMinPerLevel * prestigeMultiplier)}B/mnt per level
+                              +{Math.round(b.incomePerMinPerLevel * prestigeMultiplier)} BC/mnt per level
                             </p>
                           </div>
                           <button
@@ -1145,7 +1259,7 @@ export function App() {
                               isMax ? 'bg-emerald-500/20 text-emerald-300' : 'bg-emerald-400 text-slate-950'
                             }`}
                           >
-                            {isMax ? 'MAX' : `${lvl === 0 ? 'Buka' : 'Up'} ${cost.toLocaleString()}B`}
+                            {isMax ? 'MAX' : `${lvl === 0 ? 'Buka' : 'Up'} ${cost.toLocaleString()} BC`}
                           </button>
                         </div>
                       );
@@ -1194,7 +1308,7 @@ export function App() {
                             {t.emoji} Tier {t.tier}: {t.title}
                           </p>
                           <p className="mt-0.5 text-[10px] text-slate-300">
-                            {t.reqBeans.toLocaleString()}B • {t.reqCups.toLocaleString()} gelas •{' '}
+                            {t.reqBeans.toLocaleString()} BC • {t.reqCups.toLocaleString()} gelas •{' '}
                             {t.reqUpgrades} upg • {t.reqBranches} cabang • Rep {t.reqRep}%
                           </p>
                         </div>
@@ -1212,8 +1326,8 @@ export function App() {
                           {claimed
                             ? 'Selesai'
                             : ready
-                              ? `Klaim +${t.rewardBeans.toLocaleString()}B`
-                              : `+${t.rewardBeans.toLocaleString()}B`}
+                              ? `Klaim +${t.rewardBeans.toLocaleString()} BC`
+                              : `+${t.rewardBeans.toLocaleString()} BC`}
                         </button>
                       </div>
                     );
@@ -1222,16 +1336,128 @@ export function App() {
               )}
             </div>
           )}
+
+          {prepTab === 'beans' && (
+            <div className="mx-auto max-w-2xl space-y-3">
+              {/* Saldo BEANS + Top-Up Saweria */}
+              <div className="pixel-panel flex flex-wrap items-center justify-between gap-2 bg-cyan-950/40 p-3">
+                <div>
+                  <p className="text-xs font-bold text-cyan-200">
+                    💎 Saldo BEANS: {save.beansBalance.toLocaleString()} BEANS
+                  </p>
+                  <p className="text-[10px] text-cyan-100/75">
+                    Kurs resmi: 1 BEANS = {BEANS_TO_BCOIN_RATE} BCoin (Rp 1.000 = 100 BEANS = 1.000
+                    BCoin)
+                  </p>
+                </div>
+                <button
+                  onClick={() => setSaweriaModalOpen(true)}
+                  className="pixel-btn bg-cyan-400 px-3 py-1.5 text-[11px] font-bold text-slate-950"
+                >
+                  + Top-Up Saweria
+                </button>
+              </div>
+
+              {/* Tukar BEANS -> BCoin */}
+              <div className="pixel-panel bg-[#2a201b] p-3">
+                <p className="mb-2 text-xs font-bold text-amber-200">
+                  🪙 Tukar BEANS ke BCoin (1 BEANS = {BEANS_TO_BCOIN_RATE} BCoin)
+                </p>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {[10, 50, 100, 500].map((amt) => (
+                    <button
+                      key={amt}
+                      onClick={() => convertBeansToBCoin(amt)}
+                      className="pixel-btn flex flex-col items-center bg-[#1a1412] px-2 py-2 text-center hover:bg-amber-500/20"
+                    >
+                      <span className="text-xs font-bold text-cyan-300">{amt} BEANS</span>
+                      <span className="mt-0.5 text-[10px] font-bold text-amber-300">
+                        → {(amt * BEANS_TO_BCOIN_RATE).toLocaleString()} BCoin
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Booster Kedai */}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div className="pixel-panel flex items-center justify-between bg-[#2a201b] p-3">
+                  <div className="pr-2">
+                    <p className="text-xs font-bold text-white">⚡ Turbo Pendapatan 2x</p>
+                    <p className="mt-0.5 text-[10px] text-slate-300">
+                      {incomeBoostSecLeft > 0
+                        ? `Aktif (${incomeBoostSecLeft} detik tersisa)`
+                        : '2x penjualan & pasif cabang selama 5 menit'}
+                    </p>
+                  </div>
+                  <button
+                    onClick={buyIncomeBoost}
+                    className="pixel-btn shrink-0 bg-purple-400 px-3 py-1.5 text-[11px] font-bold text-slate-950"
+                  >
+                    {INCOME_BOOST_COST_BEANS} BEANS
+                  </button>
+                </div>
+
+                <div className="pixel-panel flex items-center justify-between bg-[#2a201b] p-3">
+                  <div className="pr-2">
+                    <p className="text-xs font-bold text-white">🔥 Instan Rush Hour 2x</p>
+                    <p className="mt-0.5 text-[10px] text-slate-300">
+                      Langsung 2x pembeli 30 detik (lewati cooldown)
+                    </p>
+                  </div>
+                  <button
+                    onClick={buyInstantRush}
+                    className="pixel-btn shrink-0 bg-rose-400 px-3 py-1.5 text-[11px] font-bold text-slate-950"
+                  >
+                    {INSTANT_RUSH_COST_BEANS} BEANS
+                  </button>
+                </div>
+              </div>
+
+              {/* Ubah Cuaca */}
+              <div className="pixel-panel bg-[#2a201b] p-3">
+                <div className="mb-2 flex items-center justify-between">
+                  <p className="flex items-center gap-1.5 text-xs font-bold text-white">
+                    <CloudSun className="h-3.5 w-3.5 text-cyan-300" />
+                    <span>Ubah Cuaca Sekarang ({CHANGE_WEATHER_COST_BEANS} BEANS)</span>
+                  </p>
+                  <span className="text-[10px] text-slate-300">
+                    Saat ini: {weather.emoji} {weather.label}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {(Object.values(WEATHERS) as WeatherInfo[]).map((w) => {
+                    const isCurrent = weather.id === w.id;
+                    return (
+                      <button
+                        key={w.id}
+                        onClick={() => changeWeatherWithBeans(w.id)}
+                        disabled={isCurrent}
+                        className={`pixel-btn px-2 py-2 text-[11px] font-bold ${
+                          isCurrent
+                            ? 'bg-cyan-500/20 text-cyan-200'
+                            : 'bg-[#1a1412] text-slate-200 hover:bg-cyan-500/20'
+                        }`}
+                      >
+                        {w.emoji} {w.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Floating Pixel Bottom Dock + Rush Hour Boost */}
         <div className="shrink-0 space-y-2 border-t-4 border-[#090706] bg-[#140f0d] px-3 py-2.5">
-          <div className="pixel-panel mx-auto grid max-w-md grid-cols-4 gap-1 bg-[#1f1714] p-1">
+          <div className="pixel-panel mx-auto grid max-w-lg grid-cols-5 gap-1 bg-[#1f1714] p-1">
             {[
               { id: 'shop' as const, label: 'Belanja', icon: ShoppingBag },
               { id: 'recipe' as const, label: 'Racikan', icon: Sliders },
               { id: 'location' as const, label: 'Lokasi', icon: MapPin },
               { id: 'upgrades' as const, label: 'Ekspansi', icon: Sparkles },
+              { id: 'beans' as const, label: 'BEANS', icon: Gem },
             ].map((tab) => {
               const Icon = tab.icon;
               const active = prepTab === tab.id;
@@ -1302,7 +1528,7 @@ export function App() {
               tetap berjualan otomatis:
             </p>
             <p className="font-display mt-3 text-lg font-bold text-emerald-300">
-              +{offlineReport.beansEarned.toLocaleString()} BEANS
+              +{offlineReport.bcoinEarned.toLocaleString()} BCoin
             </p>
             <button
               onClick={() => setOfflineReport(null)}
