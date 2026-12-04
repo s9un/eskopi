@@ -8,29 +8,42 @@ A2. Modal awal pemain baru adalah 0 BEANS dan 150 BCoin.
 A3. Pemain login dapat melakukan top-up BEANS melalui Saweria.co dengan kode pesan `BEANS:<username>` (konversi: Rp 1.000 = 100 BEANS, pembulatan ke bawah per Rp 10 = 1 BEANS, bersifat digital & non-refundable).
 A4. Menu khusus `💎 BEANS` di dock bawah menyediakan:
     - Konversi BEANS ke BCoin dengan kurs seimbang `1 BEANS = 10 BCoin` (Rp 1.000 = 100 BEANS = 1.000 BCoin), tersedia paket 10 / 50 / 100 / 500 BEANS.
-    - ⚡ Turbo Pendapatan 2x (5 Menit): `25 BEANS` (menggandakan pendapatan penjualan & pasif cabang 2x selama 300 detik).
-    - 🔥 Instan Rush Hour 2x (30 Detik): `10 BEANS` (langsung mengaktifkan 2x pembeli tanpa menunggu cooldown).
-    - 🌤️ Ubah Cuaca Sekarang: `15 BEANS` per pilihan cuaca (Hujan Sejuk, Berawan, Cerah, Panas Terik).
+    - ⚡ Turbo Pendapatan 2x (5 Menit): `25 BEANS` (menggandakan pendapatan penjualan & pasif cabang 2x selama 300 detik; masa aktif `income_boost_until` tersimpan ke DB/lokal sehingga tahan refresh dan tidak dapat ditumpuk saat masih aktif).
+    - 💎 Mega Rush Hour 4x (3 Hari Game): `10 BEANS` (meningkatkan pejalan kaki `4x` dengan faktor konversi pembeli `2.25x`; tersedia langsung di bawah tombol Rush Hour dock bawah & di menu BEANS; state `rush_until_day`, `rush_multiplier` tersimpan ke DB/lokal dan hanya 1 jenis Rush Hour yang boleh aktif dalam satu waktu).
+    - 👨‍🍳 Hire Barista Profesional (180 Hari Game): `20 BEANS` (otomatis menyesuaikan sajian Es Kopi / Kopi Panas sesuai cuaca setiap ganti hari; masa aktif `pro_barista_until_day` tersimpan ke DB/lokal sehingga tahan refresh, ikut terbawa saat Prestige, dan tidak dapat ditumpuk saat masih aktif).
 A5. BCoin digunakan untuk seluruh transaksi in-game: beli bahan baku, penjualan kopi, sewa lokasi, upgrade permanen, cabang franchise, hadiah jenjang karier, Prestige, serta peringkat Leaderboard.
 
 [B. SIKLUS IDLE REAL-TIME, AUTO-RESTOCK & RACIKAN]
-B1. Kedai kopi selalu buka secara real-time. Setiap 120 detik waktu nyata = 1 Hari Game, di mana Cuaca (Hujan Sejuk, Berawan, Cerah, Panas Terik) dan Berita Harian berganti otomatis dan sewa lokasi dipotong otomatis (jika BCoin tidak cukup, kedai otomatis pindah ke Kedai Ruko / smallstore yang gratis).
-B2. Fitur Auto-Restock Supplier (ON default) otomatis membeli bahan (Biji Kopi, Susu Segar, Gula Aren, Gelas Cup) saat stok habis selama BCoin cukup. Jika saldo habis total, kedai tetap menjual kopi dasar agar tidak macet (soft-lock).
-B3. Fitur Auto Cuaca (ON default) otomatis mengganti sajian antara Es Kopi (saat Cerah/Panas Terik) dan Kopi Panas (saat Berawan/Hujan Sejuk).
-B4. Pengaruh cuaca terhadap sajian: Es Kopi (Cold) laris saat Cerah (120%) & Panas Terik (145%) tetapi sepi saat Hujan (55%), sedangkan Kopi Panas (Hot) laris saat Berawan (120%) & Hujan Sejuk (145%) tetapi sepi saat Panas Terik (55%).
+B1. Kedai kopi selalu buka secara real-time. Setiap 120 detik waktu nyata = 1 Hari Game, di mana Cuaca (Hujan Sejuk, Berawan, Cerah, Panas Terik) dan Berita Harian berganti otomatis dan sewa lokasi dipotong otomatis (jika BCoin tidak cukup, kedai otomatis pindah ke Komplek Warga / residential yang gratis).
+B2. Tanpa Stok Manual (HPP Otomatis per Gelas): pemain tidak perlu membeli stok bahan baku secara manual. Setiap gelas terjual otomatis memotong biaya bahan (HPP) sesuai takaran racikan (Biji Kopi `1 BC`, Susu `0.5 BC`, Gula `0.5 BC`, Gelas `0.5 BC`), lalu langsung menambahkan laba bersih ke BCoin (minimum `+1 BC` per gelas agar tidak soft-lock).
+B3. Barista Profesional vs Manual: tanpa Barista Profesional, pemain wajib mengganti sajian Es Kopi (Cold) / Kopi Panas (Hot) secara manual tiap cuaca berganti. Dengan Hire Barista Profesional (20 BEANS untuk 180 hari game), sajian otomatis menyesuaikan cuaca setiap hari.
+B4. Pengaruh cuaca terhadap sajian & trafik pejalan kaki:
+    - Es Kopi (Cold) laris saat Cerah (120%) & Panas Terik (145%), sepi saat Hujan (55%).
+    - Kopi Panas (Hot) laris saat Berawan (120%) & Hujan Sejuk (145%), sepi saat Panas Terik (55%).
+    - Trafik pejalan kaki & pembeli ikut dipengaruhi cuaca: Cerah (`1.10x`), Berawan (`1.00x`), Panas Terik (`0.90x`), Hujan Sejuk (`0.65x`), dengan roll harian anti-ulang (Cerah 32%, Panas Terik 25%, Berawan 23%, Hujan Sejuk 20%).
+    - Khusus Area Mall (`mall`, indoor AC), pengaruh cuaca pada minat kopi diredam 70% (tersisa 30%) dan trafik pejalan kaki tetap `1.00x`. Lokasi lain termasuk Kedai Utama (`bigstore`) terpengaruh penuh oleh cuaca.
 B5. Skor racikan ideal: Es Kopi ideal (2 Kopi, 2 Susu, 2 Gula); Kopi Panas ideal (3 Kopi, 2 Susu, 2 Gula).
-B6. Tombol aktif PROMO RUSH HOUR menggandakan kedatangan pelanggan 2x lipat selama 30 detik (cooldown 60 detik).
-B7. Sistem Antrean & Transaksi Tersinkronisasi: pejalan kaki terdekat dapat berbelok masuk ke slot antrean terdepan yang masih kosong (antrean berjajar ke samping). Penambahan BCoin maupun komplain (👍 / 😠) hanya terjadi dan melekat saat ada karakter pembeli berdiri di kasir (slot 0), lalu pembeli berjalan pulang menyusuri trotoar ke kiri atau kanan secara acak membawa gelas kopi.
+B6. Sistem Rush Hour (satuan Hari Game & tersimpan ke DB `rush_until_day`, `rush_multiplier`, `rush_cooldown_until_day`):
+    - **🔥 Rush Hour Gratis (2x):** durasi **1 hari game** (cooldown **3 hari game**), menggandakan pejalan kaki `2x` dengan faktor pembeli aktual `1.5x`.
+    - **💎 Mega Rush Hour (`10 BEANS`, 4x):** durasi **3 hari game**, meningkatkan pejalan kaki `4x` dengan faktor pembeli aktual `2.25x` (jeda minimal layanan `0.55 detik`).
+    - Kedua tombol berada di dock bawah dalam satu lokasi. Hanya **satu** Rush Hour yang bisa aktif dalam satu waktu; saat salah satu aktif, tombol lainnya otomatis terkunci (`disabled`).
+B7. Sistem Antrean Proporsional, Tap-to-Serve, & Transaksi Tersinkronisasi: pejalan kaki yang lewat dapat berbelok masuk ke antrean (maksimal 10 orang, berjajar rapat ke samping) secara proporsional sesuai kombinasi Cuaca, Rush Hour, dan level Upgrade (Toa Promo & Booth Kafe), sehingga sebagian karakter tetap berjalan lewat. Pemain juga bisa men-tap/klik area kedai (ala game Tahu Bulat, dengan jeda pengaman 200 ms per tap) untuk memanggil pejalan kaki terdekat masuk antrean dan mempercepat proses seduh di kasir. Penambahan BCoin maupun komplain (👍 / 😠) hanya terjadi dan melekat saat ada karakter pembeli berdiri di kasir (slot 0), lalu pembeli berjalan pulang menyusuri trotoar ke kiri atau kanan secara acak membawa gelas kopi.
 
 [C. LOKASI, UPGRADE, CABANG & OFFLINE EARNINGS]
-C1. Tersedia 6 level lokasi jualan (urut dari terendah): Kedai Ruko / smallstore (gratis), Komplek Warga / residential, Taman Kota / park, Kawasan Kantor / office, Area Mall / mall (tahan hujan), dan Kedai Utama / bigstore (tahan hujan).
-C2. Tersedia 4 upgrade permanen: Mesin Espresso Pro (+40% kecepatan seduh & anti antrean kabur), Papan Neon Coffee (+30% trafik), Kulkas & Supplier (diskon 25% semua bahan baku), dan Booth Kafe Kayu (+15% daya beli & batas offline naik jadi 12 jam).
-C3. Tersedia 6 Cabang Franchise (Kedai Ruko, Komplek, Taman Kota, Kantor, Mall, Kedai Utama) yang masing-masing dapat di-upgrade dari Lv.1 hingga Lv.10 untuk menghasilkan BCoin/menit secara kontinu.
-C4. Offline Earnings: saat game dibuka kembali setelah ditutup minimal 1 menit, sistem menghitung pendapatan offline kedai + cabang (maksimal 8 jam, atau 12 jam dengan Booth Kafe Kayu).
+C1. Tersedia 6 level lokasi jualan (urut dari terendah) yang harus di-unlock bertahap per Prestige (`unlocked_locations`) dengan syarat Reputasi, Penjualan Tercatat, Biaya Izin, dan bayar sewa harian di muka saat pindah:
+    - Lv.1 Komplek Warga (`residential`): Terbuka awal, sewa gratis.
+    - Lv.2 Taman Kota (`park`): Rep 35%, 250 gelas, Izin 600 BC, Sewa 40 BC/hari.
+    - Lv.3 Kawasan Kantor (`office`): Rep 50%, 1.500 gelas, Izin 3.500 BC, Sewa 110 BC/hari.
+    - Lv.4 Area Mall (`mall`, indoor AC — pengaruh cuaca diredam): Rep 65%, 6.000 gelas, Izin 15.000 BC, Sewa 260 BC/hari.
+    - Lv.5 Kedai Ruko (`smallstore`): Rep 78%, 20.000 gelas, Izin 60.000 BC, Sewa 600 BC/hari.
+    - Lv.6 Kedai Utama (`bigstore`, pengaruh cuaca penuh): Rep 88%, 50.000 gelas, Izin 220.000 BC, Sewa 1.400 BC/hari.
+C2. Tersedia 4 upgrade peralatan bertingkat (`Lv.1`–`Lv.10`, tersimpan di `upgrade_levels`): Mesin Espresso Pro (+12% kecepatan seduh/level & anti antrean kabur), Papan Neon & Toa Promo (+10% trafik/level), Kulkas & Supplier (diskon 4% biaya bahan/HPP per level, maks -40%), dan Booth & Dekorasi Kafe (+5% daya beli & +0,5 jam batas offline per level, maks 13 jam).
+C3. Tersedia 6 Cabang Franchise (Komplek, Taman Kota, Kantor, Mall, Kedai Ruko, Kedai Utama) yang masing-masing baru dapat dibuka setelah Lokasi area terkait di-unlock di tab Lokasi, lalu dapat di-upgrade dari Lv.1 hingga Lv.10 untuk menghasilkan BCoin/menit secara kontinu.
+C4. Offline Earnings & Sinkronisasi Akun: saat game dibuka kembali setelah ditutup minimal 5 menit, sistem menghitung pendapatan offline kedai + cabang (maksimal 8 jam, atau 12 jam dengan Booth Kafe Kayu). Progres otomatis tersimpan di `localStorage` setiap perubahan; untuk pemain login, transaksi penting (belanja bahan, upgrade, cabang, klaim karier, prestige, aksi BEANS) langsung tersimpan ke DB (`eskopi.saves`), sedangkan progres idle/pengaturan disinkronkan ke DB tiap 60 detik dan saat tab disembunyikan. Jika masih ada transaksi DB yang tertunda/gagal atau `localStorage` gagal menyimpan saat refresh/tutup tab, browser menampilkan konfirmasi peringatan sebelum keluar. Jika pemain bermain sebagai tamu lalu baru mendaftar, progres tamu otomatis tersimpan ke DB; jika login ke akun yang sudah punya save di DB saat browser juga punya progres baru, muncul pilihan pakai Data Cloud atau Progres Lokal (saldo BEANS Cloud tetap aman).
 
 [D. JENJANG KARIER, PRESTIGE (END GAME) & LEADERBOARD]
 D1. Tersedia 6 Jenjang Karier (Barista Rumahan -> Kedai Hits -> Juragan Kopi -> Bos Franchise -> Taipan Kafe -> Legenda Es Kopi) dengan hadiah BCoin di tiap tier.
-D2. Mencapai Tier 6 (Legenda Es Kopi: 1.000.000 BCoin, 30.000 gelas, 4 upgrade, 6 cabang, Reputasi 90%) memicu layar Victory/End Game serta membuka fitur Prestige (Pindah Kota Baru: reset progres harian & saldo BCoin tanpa menghapus saldo BEANS, untuk bonus permanen +50% semua pendapatan per level Prestige).
+D2. Mencapai Tier 6 (Legenda Es Kopi: 2.500.000 BCoin, 80.000 gelas, 4 upgrade, 6 cabang, Reputasi 90%) memicu layar Victory/End Game serta membuka fitur Prestige (Pindah Kota Baru: reset progres harian, lokasi ke `residential`, & saldo BCoin tanpa menghapus saldo BEANS, untuk bonus permanen +50% semua pendapatan per level Prestige).
 D3. Leaderboard mengurutkan barista berdasarkan saldo BCoin terbanyak dan total gelas terjual.
 
 [E. PERFORMA & TAMPILAN]

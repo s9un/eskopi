@@ -1,19 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
-  ChevronLeft,
-  ChevronRight,
-  CloudSun,
+  ChefHat,
   Coins,
   Crown,
   Flame,
   Gem,
+  Lock,
   LogIn,
   LogOut,
   MapPin,
   Newspaper,
   RotateCcw,
-  ShoppingBag,
   Sliders,
   Sparkles,
   Trophy,
@@ -30,39 +28,51 @@ import {
   evaluateRecipeScore,
   getBranchCost,
   getTotalBranchIncomePerMin,
+  getUpgradeCost,
   getWeatherDemandForMode,
   LOCATIONS,
   MAX_BRANCH_LEVEL,
+  MAX_UPGRADE_LEVEL,
   rollDailyNews,
   rollWeather,
   UPGRADES,
-  WEATHERS,
   type CareerTier,
   type DailyNews,
-  type Ingredients,
   type Recipe,
   type ServeMode,
-  type WeatherId,
   type WeatherInfo,
 } from './data/gameData';
 import { supabase, supabaseEskopi } from './lib/supabase';
 
 const LOCAL_SAVE_KEY = 'eskopi-save-v1';
+const LAST_USER_KEY = 'eskopi-last-uid';
 const DAY_DURATION_SEC = 120;
-const RUSH_DURATION_SEC = 30;
-const RUSH_COOLDOWN_SEC = 60;
+const CLOUD_SYNC_INTERVAL_SEC = 60;
+const MIN_OFFLINE_POPUP_SEC = 300; // minimal 5 menit offline agar refresh cepat tidak memicu popup
+const RUSH_FREE_DAYS = 1;
+const RUSH_FREE_COOLDOWN_DAYS = 3;
+const MEGA_RUSH_DAYS = 3;
 const BEANS_TO_BCOIN_RATE = 10; // Rp 1.000 = 100 BEANS = 1.000 BCoin
 const INCOME_BOOST_DURATION_SEC = 300; // 5 menit
 const INCOME_BOOST_COST_BEANS = 25;
-const INSTANT_RUSH_COST_BEANS = 10;
-const CHANGE_WEATHER_COST_BEANS = 15;
+const MEGA_RUSH_COST_BEANS = 10;
+const PRO_BARISTA_COST_BEANS = 20;
+const PRO_BARISTA_DAYS = 180;
 
-type PrepTab = 'shop' | 'recipe' | 'location' | 'upgrades' | 'beans';
+type PrepTab = 'recipe' | 'location' | 'upgrades' | 'beans';
 type ExpansionSubTab = 'upgrade' | 'branch' | 'career';
 
 interface OfflineReport {
   seconds: number;
   bcoinEarned: number;
+}
+
+interface BeansConfirmAction {
+  title: string;
+  description: string;
+  effectText: string;
+  costBeans: number;
+  onConfirm: () => void;
 }
 
 interface SaveState {
@@ -72,15 +82,19 @@ interface SaveState {
   reputation: number;
   popularity: number;
   locationId: string;
-  ingredients: Ingredients;
+  unlockedLocations: string[];
   recipe: Recipe;
   pricePerCup: number;
   upgrades: string[];
+  upgradeLevels: Record<string, number>;
   branches: Record<string, number>;
   claimedTiers: number[];
   prestigeLevel: number;
-  autoRestock: boolean;
-  autoServeMode: boolean;
+  proBaristaUntilDay: number;
+  incomeBoostUntil: string | null;
+  rushUntilDay: number;
+  rushMultiplier: number;
+  rushCooldownUntilDay: number;
   lastActiveAt: string;
   totalCupsSold: number;
   totalProfit: number;
@@ -92,16 +106,20 @@ const DEFAULT_SAVE: SaveState = {
   bcoinBalance: 150,
   reputation: 20,
   popularity: 15,
-  locationId: 'smallstore',
-  ingredients: { coffee: 12, milk: 12, sugar: 16, cups: 20 },
+  locationId: 'residential',
+  unlockedLocations: ['residential'],
   recipe: { mode: 'cold', coffee: 2, milk: 2, sugar: 2 },
   pricePerCup: 9,
   upgrades: [],
+  upgradeLevels: {},
   branches: {},
   claimedTiers: [],
   prestigeLevel: 0,
-  autoRestock: true,
-  autoServeMode: true,
+  proBaristaUntilDay: 0,
+  incomeBoostUntil: null,
+  rushUntilDay: 0,
+  rushMultiplier: 1,
+  rushCooldownUntilDay: 0,
   lastActiveAt: new Date().toISOString(),
   totalCupsSold: 0,
   totalProfit: 0,
@@ -112,16 +130,7 @@ function sanitizeLocationId(id: string | undefined): string {
   if (id === 'roadside' || id === 'suburb') return 'smallstore';
   if (id === 'campus') return 'residential';
   if (id === 'station') return 'bigstore';
-  return 'smallstore';
-}
-
-function sanitizeIngredients(raw: Partial<Ingredients> | null | undefined): Ingredients {
-  return {
-    coffee: Number(raw?.coffee ?? DEFAULT_SAVE.ingredients.coffee),
-    milk: Number(raw?.milk ?? DEFAULT_SAVE.ingredients.milk),
-    sugar: Number(raw?.sugar ?? DEFAULT_SAVE.ingredients.sugar),
-    cups: Number(raw?.cups ?? DEFAULT_SAVE.ingredients.cups),
-  };
+  return 'residential';
 }
 
 function sanitizeRecipe(raw: Partial<Recipe> | null | undefined): Recipe {
@@ -133,12 +142,56 @@ function sanitizeRecipe(raw: Partial<Recipe> | null | undefined): Recipe {
   };
 }
 
-const SHOP_ITEMS = [
-  { key: 'coffee' as const, label: '☕ Biji Kopi', unitAmt: 5, unitCost: 12, bulkAmt: 20, bulkCost: 42 },
-  { key: 'milk' as const, label: '🥛 Susu Segar', unitAmt: 5, unitCost: 6, bulkAmt: 20, bulkCost: 20 },
-  { key: 'sugar' as const, label: '🍯 Gula Aren', unitAmt: 8, unitCost: 5, bulkAmt: 32, bulkCost: 16 },
-  { key: 'cups' as const, label: '🥤 Gelas Cup', unitAmt: 10, unitCost: 8, bulkAmt: 40, bulkCost: 28 },
-];
+function sanitizeUnlockedLocations(
+  raw: string[] | null | undefined,
+  currentLocationId: string
+): string[] {
+  const set = new Set<string>(['residential', currentLocationId]);
+  for (const id of raw ?? []) {
+    if (LOCATIONS.some((l) => l.id === id)) set.add(id);
+  }
+  return Array.from(set);
+}
+
+function sanitizeUpgradeLevels(
+  rawLevels: Record<string, number> | null | undefined,
+  legacyUpgrades: string[] | null | undefined
+): Record<string, number> {
+  const result: Record<string, number> = { ...(rawLevels ?? {}) };
+  for (const id of legacyUpgrades ?? []) {
+    if (!result[id] || result[id] < 1) {
+      result[id] = 1;
+    }
+  }
+  return result;
+}
+
+function getUpgradeLevel(s: SaveState, id: string): number {
+  return Math.max(s.upgradeLevels?.[id] ?? 0, s.upgrades.includes(id) ? 1 : 0);
+}
+
+function getRecipeCostPerCup(recipe: Recipe, coolerLevel: number): number {
+  const rawCost = recipe.coffee * 1 + recipe.milk * 0.5 + recipe.sugar * 0.5 + 0.5;
+  const discountRate = Math.min(0.4, coolerLevel * 0.04);
+  return Math.max(1, Math.round(rawCost * (1 - discountRate)));
+}
+
+function getRemainingSeconds(untilIso: string | null | undefined): number {
+  if (!untilIso) return 0;
+  const ms = Date.parse(untilIso);
+  if (!Number.isFinite(ms)) return 0;
+  return Math.max(0, Math.ceil((ms - Date.now()) / 1000));
+}
+
+function hasMeaningfulProgress(s: SaveState): boolean {
+  return (
+    s.totalCupsSold > 0 ||
+    s.day > 1 ||
+    s.bcoinBalance !== DEFAULT_SAVE.bcoinBalance ||
+    s.upgrades.length > 0 ||
+    Object.keys(s.branches).length > 0
+  );
+}
 
 export function App() {
   const [save, setSave] = useState<SaveState>(() => {
@@ -150,8 +203,12 @@ export function App() {
           ...DEFAULT_SAVE,
           ...parsed,
           locationId: sanitizeLocationId(parsed.locationId),
-          ingredients: sanitizeIngredients(parsed.ingredients),
+          unlockedLocations: sanitizeUnlockedLocations(
+            parsed.unlockedLocations,
+            sanitizeLocationId(parsed.locationId)
+          ),
           recipe: sanitizeRecipe(parsed.recipe),
+          upgradeLevels: sanitizeUpgradeLevels(parsed.upgradeLevels, parsed.upgrades),
         };
       }
     } catch {
@@ -163,33 +220,38 @@ export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [username, setUsername] = useState<string | null>(null);
 
-  const [prepTab, setPrepTab] = useState<PrepTab>('shop');
+  const [prepTab, setPrepTab] = useState<PrepTab>('recipe');
   const [expSubTab, setExpSubTab] = useState<ExpansionSubTab>('upgrade');
   const [showVictoryModal, setShowVictoryModal] = useState(false);
   const [offlineReport, setOfflineReport] = useState<OfflineReport | null>(null);
+  const [cloudConflict, setCloudConflict] = useState<{
+    user: User;
+    cloud: SaveState;
+    local: SaveState;
+  } | null>(null);
 
   const [weather, setWeather] = useState<WeatherInfo>(() => rollWeather());
   const [news, setNews] = useState<DailyNews>(() => rollDailyNews());
   const [daySec, setDaySec] = useState(0);
   const [bubbles, setBubbles] = useState<SimEventBubble[]>([]);
 
-  // Active Rush Hour & BEANS Boosters
-  const [rushSecLeft, setRushSecLeft] = useState(0);
-  const [rushCooldown, setRushCooldown] = useState(0);
-  const [incomeBoostSecLeft, setIncomeBoostSecLeft] = useState(0);
+  // Active BEANS Boosters (dipulihkan dari DB / localStorage agar tahan refresh)
+  const [incomeBoostSecLeft, setIncomeBoostSecLeft] = useState(() =>
+    getRemainingSeconds(save.incomeBoostUntil)
+  );
 
   // Modals
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [usernameModalOpen, setUsernameModalOpen] = useState(false);
   const [saweriaModalOpen, setSaweriaModalOpen] = useState(false);
   const [leaderboardOpen, setLeaderboardOpen] = useState(false);
+  const [beansConfirm, setBeansConfirm] = useState<BeansConfirmAction | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   // Refs for stable idle loop
   const saveRef = useRef(save);
   const weatherRef = useRef(weather);
   const newsRef = useRef(news);
-  const rushRef = useRef(rushSecLeft);
   const incomeBoostRef = useRef(incomeBoostSecLeft);
   const userRef = useRef(user);
 
@@ -197,14 +259,16 @@ export function App() {
     saveRef.current = save;
     weatherRef.current = weather;
     newsRef.current = news;
-    rushRef.current = rushSecLeft;
     incomeBoostRef.current = incomeBoostSecLeft;
     userRef.current = user;
-  }, [save, weather, news, rushSecLeft, incomeBoostSecLeft, user]);
+  }, [save, weather, news, incomeBoostSecLeft, user]);
 
   const branchFracRef = useRef(0);
   const bubbleIdRef = useRef(1);
   const offlineCheckedRef = useRef(false);
+  const syncedUserIdRef = useRef<string | null>(null);
+  const hasPendingCloudSaveRef = useRef(false);
+  const localSaveFailedRef = useRef(false);
 
   useEffect(() => {
     if (!statusMsg) return;
@@ -218,13 +282,44 @@ export function App() {
   );
 
   const serveMode: ServeMode = save.recipe.mode ?? 'cold';
+  const hasProBarista = save.proBaristaUntilDay >= save.day;
+  const proBaristaDaysLeft = hasProBarista ? save.proBaristaUntilDay - save.day + 1 : 0;
+  const isRushActive = save.rushUntilDay >= save.day && save.rushMultiplier > 1;
+  const activeRushMultiplier = isRushActive ? save.rushMultiplier : 1;
+  const rushDaysLeft = isRushActive ? save.rushUntilDay - save.day + 1 : 0;
+  const rushCooldownDaysLeft =
+    save.rushCooldownUntilDay >= save.day ? save.rushCooldownUntilDay - save.day + 1 : 0;
+  const rushBuyFactor =
+    activeRushMultiplier === 4 ? 2.25 : activeRushMultiplier === 2 ? 1.5 : 1;
   const recipeEval = useMemo(() => evaluateRecipeScore(save.recipe), [save.recipe]);
-  const weatherDemand = useMemo(
+  const rawWeatherDemand = useMemo(
     () => getWeatherDemandForMode(weather, serveMode),
     [weather, serveMode]
   );
-
-  const hasCoolerDiscount = save.upgrades.includes('cooler');
+  // Di Mall (indoor AC), pengaruh cuaca diredam 70% (sisa 30%) & trafik pejalan kaki tetap stabil 1.0x
+  const effectiveWeatherDemand = useMemo(
+    () =>
+      activeLocation.id === 'mall'
+        ? Math.round((1 + (rawWeatherDemand - 1) * 0.3) * 100) / 100
+        : rawWeatherDemand,
+    [activeLocation.id, rawWeatherDemand]
+  );
+  const coolerLevel = getUpgradeLevel(save, 'cooler');
+  const espressoLevel = getUpgradeLevel(save, 'espresso');
+  const promoLevel = getUpgradeLevel(save, 'promo');
+  const canopyLevel = getUpgradeLevel(save, 'canopy');
+  const effectiveTrafficMultiplier =
+    (activeLocation.id === 'mall' ? 1 : weather.trafficMultiplier) * activeRushMultiplier;
+  const buyInterestScore = useMemo(() => {
+    const promoBonus = 1 + promoLevel * 0.1;
+    const canopyBonus = 1 + canopyLevel * 0.05;
+    const rushBonus = activeRushMultiplier === 4 ? 1.8 : activeRushMultiplier === 2 ? 1.35 : 1;
+    return effectiveWeatherDemand * promoBonus * canopyBonus * rushBonus;
+  }, [effectiveWeatherDemand, promoLevel, canopyLevel, activeRushMultiplier]);
+  const cupCost = useMemo(
+    () => getRecipeCostPerCup(save.recipe, coolerLevel),
+    [save.recipe, coolerLevel]
+  );
   const prestigeMultiplier = 1 + save.prestigeLevel * 0.5;
   const branchIncomePerMin = useMemo(
     () => Math.round(getTotalBranchIncomePerMin(save.branches) * prestigeMultiplier),
@@ -235,30 +330,22 @@ export function App() {
     [save.branches]
   );
 
-  const maxCupsPossible = useMemo(() => {
-    const byCoffee = Math.floor(save.ingredients.coffee / Math.max(1, save.recipe.coffee));
-    const byMilk =
-      save.recipe.milk === 0 ? 999 : Math.floor(save.ingredients.milk / save.recipe.milk);
-    const bySugar =
-      save.recipe.sugar === 0 ? 999 : Math.floor(save.ingredients.sugar / save.recipe.sugar);
-    return Math.max(0, Math.min(byCoffee, byMilk, bySugar, save.ingredients.cups));
-  }, [save.ingredients, save.recipe]);
-
-  // Persist locally when guest
+  // Persist locally (guest & cache sementara user login agar refresh aman di antara interval 60d)
   useEffect(() => {
-    if (user) return;
     try {
       localStorage.setItem(LOCAL_SAVE_KEY, JSON.stringify(save));
+      localSaveFailedRef.current = false;
     } catch {
-      // ignore
+      localSaveFailedRef.current = true;
     }
-  }, [save, user]);
+  }, [save]);
 
   // Sync cloud save to `eskopi.saves`
   const persistCloudSave = useCallback(
     async (next: SaveState, loggedUser: User | null) => {
       if (!supabaseEskopi || !loggedUser) return;
-      await supabaseEskopi.from('saves').upsert(
+      hasPendingCloudSaveRef.current = true;
+      const { error } = await supabaseEskopi.from('saves').upsert(
         {
           user_id: loggedUser.id,
           day: next.day,
@@ -267,13 +354,19 @@ export function App() {
           reputation: next.reputation,
           popularity: next.popularity,
           location_id: next.locationId,
-          ingredients: next.ingredients,
+          unlocked_locations: next.unlockedLocations,
           recipe: next.recipe,
           price_per_cup: next.pricePerCup,
           upgrades: next.upgrades,
+          upgrade_levels: next.upgradeLevels,
           branches: next.branches,
           claimed_tiers: next.claimedTiers,
           prestige_level: next.prestigeLevel,
+          pro_barista_until_day: next.proBaristaUntilDay,
+          income_boost_until: next.incomeBoostUntil,
+          rush_until_day: next.rushUntilDay,
+          rush_multiplier: next.rushMultiplier,
+          rush_cooldown_until_day: next.rushCooldownUntilDay,
           last_active_at: next.lastActiveAt,
           total_cups_sold: next.totalCupsSold,
           total_profit: next.totalProfit,
@@ -281,6 +374,9 @@ export function App() {
         },
         { onConflict: 'user_id' }
       );
+      if (!error) {
+        hasPendingCloudSaveRef.current = false;
+      }
     },
     []
   );
@@ -290,10 +386,11 @@ export function App() {
     if (!Number.isFinite(lastMs)) return { ...loaded, lastActiveAt: new Date().toISOString() };
 
     const rawElapsed = Math.floor((Date.now() - lastMs) / 1000);
-    const maxOffline = loaded.upgrades.includes('canopy') ? 12 * 3600 : 8 * 3600;
+    const canopyLvl = getUpgradeLevel(loaded, 'canopy');
+    const maxOffline = (8 + canopyLvl * 0.5) * 3600;
     const elapsed = Math.min(maxOffline, Math.max(0, rawElapsed));
 
-    if (elapsed < 60) {
+    if (elapsed < MIN_OFFLINE_POPUP_SEC) {
       return { ...loaded, lastActiveAt: new Date().toISOString() };
     }
 
@@ -315,16 +412,11 @@ export function App() {
     };
   }, []);
 
-  // Guest offline check once on mount
-  useEffect(() => {
-    if (offlineCheckedRef.current) return;
-    offlineCheckedRef.current = true;
-    setSave((prev) => applyOfflineProgress(prev));
-  }, [applyOfflineProgress]);
-
   const syncUserData = useCallback(
     async (loggedUser: User) => {
       if (!supabase || !supabaseEskopi) return;
+      if (syncedUserIdRef.current === loggedUser.id) return;
+      syncedUserIdRef.current = loggedUser.id;
 
       const { data: existingProfile } = await supabase
         .from('profiles')
@@ -360,68 +452,149 @@ export function App() {
           bcoinBalance: Number(cloudSave.bcoin_balance ?? 150),
           reputation: Number(cloudSave.reputation ?? 20),
           popularity: Number(cloudSave.popularity ?? 15),
-          locationId: sanitizeLocationId(String(cloudSave.location_id ?? 'roadside')),
-          ingredients: sanitizeIngredients(cloudSave.ingredients as Partial<Ingredients>),
+          locationId: sanitizeLocationId(String(cloudSave.location_id ?? 'residential')),
+          unlockedLocations: sanitizeUnlockedLocations(
+            cloudSave.unlocked_locations as string[] | null | undefined,
+            sanitizeLocationId(String(cloudSave.location_id ?? 'residential'))
+          ),
           recipe: sanitizeRecipe(cloudSave.recipe as Partial<Recipe>),
           pricePerCup: Number(cloudSave.price_per_cup ?? 9),
           upgrades: (cloudSave.upgrades as string[]) ?? [],
+          upgradeLevels: sanitizeUpgradeLevels(
+            cloudSave.upgrade_levels as Record<string, number>,
+            (cloudSave.upgrades as string[]) ?? []
+          ),
           branches: (cloudSave.branches as Record<string, number>) ?? {},
           claimedTiers: (cloudSave.claimed_tiers as number[]) ?? [],
           prestigeLevel: Number(cloudSave.prestige_level ?? 0),
-          autoRestock: true,
-          autoServeMode: true,
+          proBaristaUntilDay: Number(cloudSave.pro_barista_until_day ?? 0),
+          incomeBoostUntil: cloudSave.income_boost_until ? String(cloudSave.income_boost_until) : null,
+          rushUntilDay: Number(cloudSave.rush_until_day ?? 0),
+          rushMultiplier: Number(cloudSave.rush_multiplier ?? 1),
+          rushCooldownUntilDay: Number(cloudSave.rush_cooldown_until_day ?? 0),
           lastActiveAt: String(cloudSave.last_active_at ?? cloudSave.updated_at ?? new Date().toISOString()),
           totalCupsSold: Number(cloudSave.total_cups_sold ?? 0),
           totalProfit: Number(cloudSave.total_profit ?? 0),
         };
-        const withOffline = applyOfflineProgress(loaded);
+
+        let lastUid: string | null = null;
+        try {
+          lastUid = localStorage.getItem(LAST_USER_KEY);
+        } catch {
+          // ignore
+        }
+
+        if (lastUid !== loggedUser.id && hasMeaningfulProgress(saveRef.current)) {
+          setCloudConflict({
+            user: loggedUser,
+            cloud: loaded,
+            local: { ...saveRef.current, lastActiveAt: new Date().toISOString() },
+          });
+          return;
+        }
+
+        const localMs = Date.parse(saveRef.current.lastActiveAt || '');
+        const cloudMs = Date.parse(loaded.lastActiveAt || '');
+        const useNewerLocal =
+          lastUid === loggedUser.id &&
+          Number.isFinite(localMs) &&
+          (!Number.isFinite(cloudMs) || localMs > cloudMs);
+
+        const baseState: SaveState = useNewerLocal
+          ? {
+              ...saveRef.current,
+              beansBalance: Math.max(loaded.beansBalance, saveRef.current.beansBalance),
+            }
+          : loaded;
+
+        try {
+          localStorage.setItem(LAST_USER_KEY, loggedUser.id);
+        } catch {
+          // ignore
+        }
+        const withOffline = applyOfflineProgress(baseState);
         setSave(withOffline);
         persistCloudSave(withOffline, loggedUser);
       } else {
-        await supabaseEskopi.from('saves').insert({ user_id: loggedUser.id });
+        // User baru daftar: langsung simpan progres guest yang sedang dimainkan ke DB
+        const initialCloud: SaveState = {
+          ...saveRef.current,
+          lastActiveAt: new Date().toISOString(),
+        };
+        try {
+          localStorage.setItem(LAST_USER_KEY, loggedUser.id);
+        } catch {
+          // ignore
+        }
+        setSave(initialCloud);
+        await persistCloudSave(initialCloud, loggedUser);
       }
     },
     [applyOfflineProgress, persistCloudSave]
   );
 
   useEffect(() => {
-    if (!supabase) return;
+    if (!supabase) {
+      if (!offlineCheckedRef.current) {
+        offlineCheckedRef.current = true;
+        setSave((prev) => applyOfflineProgress(prev));
+      }
+      return;
+    }
+
     supabase.auth.getSession().then(({ data }) => {
       const current = data.session?.user ?? null;
       setUser(current);
-      if (current) syncUserData(current);
+      if (current) {
+        syncUserData(current);
+      } else if (!offlineCheckedRef.current) {
+        offlineCheckedRef.current = true;
+        setSave((prev) => applyOfflineProgress(prev));
+      }
     });
 
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
       const current = session?.user ?? null;
       setUser(current);
-      if (current) syncUserData(current);
+      if (event === 'SIGNED_OUT' || !current) {
+        syncedUserIdRef.current = null;
+      } else {
+        syncUserData(current);
+      }
     });
 
     return () => {
       sub.subscription.unsubscribe();
     };
-  }, [syncUserData]);
+  }, [applyOfflineProgress, syncUserData]);
 
   const serveIntervalSec = useMemo(() => {
-    const weatherFactor =
-      weather.id === 'rainy' && activeLocation.rainResistant
-        ? Math.max(weatherDemand, 0.95)
-        : weatherDemand;
     const newsBoost =
       news.targetLocationId === activeLocation.id && news.trafficBoost ? news.trafficBoost : 1;
-    const promoBoost = save.upgrades.includes('promo') ? 1.3 : 1;
-    const espressoSpeed = save.upgrades.includes('espresso') ? 1.4 : 1;
-    const rushBoost = rushSecLeft > 0 ? 2 : 1;
+    const promoBoost = 1 + promoLevel * 0.1;
+    const espressoSpeed = 1 + espressoLevel * 0.12;
+    const baseWeatherTraffic = activeLocation.id === 'mall' ? 1 : weather.trafficMultiplier;
     const demandScore =
       (activeLocation.baseCustomers / 22) *
-      weatherFactor *
+      effectiveWeatherDemand *
+      baseWeatherTraffic *
       newsBoost *
       promoBoost *
       espressoSpeed *
-      rushBoost;
-    return Math.max(0.85, Math.min(3.5, 2.5 / Math.max(0.4, demandScore)));
-  }, [activeLocation, weather.id, weatherDemand, news, save.upgrades, rushSecLeft]);
+      rushBuyFactor;
+    const minInterval = activeRushMultiplier === 4 ? 0.55 : 0.85;
+    return Math.max(minInterval, Math.min(3.5, 2.5 / Math.max(0.4, demandScore)));
+  }, [
+    activeLocation.baseCustomers,
+    activeLocation.id,
+    effectiveWeatherDemand,
+    weather.trafficMultiplier,
+    news,
+    promoLevel,
+    espressoLevel,
+    rushBuyFactor,
+    activeRushMultiplier,
+  ]);
 
   // Called by StandScene ONLY when an actual customer character is standing at slot 0
   const serveOneCustomer = useCallback(() => {
@@ -430,59 +603,30 @@ export function App() {
     const mode: ServeMode = s.recipe.mode ?? 'cold';
     const incomeMult = incomeBoostRef.current > 0 ? 2 : 1;
     const mult = (1 + s.prestigeLevel * 0.5) * incomeMult;
-    const hasEspresso = s.upgrades.includes('espresso');
-    const hasCanopy = s.upgrades.includes('canopy');
-    const hasCooler = s.upgrades.includes('cooler');
+    const espressoLvl = getUpgradeLevel(s, 'espresso');
+    const canopyLvl = getUpgradeLevel(s, 'canopy');
+    const coolerLvl = getUpgradeLevel(s, 'cooler');
 
     let earnedFromCup = 0;
     let cupSold = 0;
     let repDelta = 0;
     let popDelta = 0;
-    const nextIng = { ...s.ingredients };
-    let spendOnRestock = 0;
-
-    if (s.autoRestock) {
-      const discount = hasCooler ? 0.75 : 1;
-      for (const item of SHOP_ITEMS) {
-        const need = item.key === 'cups' ? 1 : s.recipe[item.key];
-        if (nextIng[item.key] < need) {
-          const cost = Math.round(item.unitCost * discount);
-          if (s.bcoinBalance - spendOnRestock >= cost) {
-            nextIng[item.key] += item.unitAmt;
-            spendOnRestock += cost;
-          }
-        }
-      }
-    }
-
-    const canMake =
-      nextIng.coffee >= s.recipe.coffee &&
-      nextIng.milk >= s.recipe.milk &&
-      nextIng.sugar >= s.recipe.sugar &&
-      nextIng.cups >= 1;
 
     const maxWilling =
-      loc.idealPrice * (hasCanopy ? 1.15 : 1) * (0.95 + s.reputation / 200);
+      loc.idealPrice * (1 + canopyLvl * 0.05) * (0.95 + s.reputation / 200);
     const priceOk = s.pricePerCup <= maxWilling * (0.95 + Math.random() * 0.4);
-    const queueSkip = !hasEspresso && Math.random() < 0.09;
+    const queueSkip = espressoLvl === 0 && Math.random() < 0.09;
 
-    if (!canMake) {
-      earnedFromCup = Math.max(2, Math.round(3 * mult));
-      cupSold = 1;
-      setBubbles([{ id: bubbleIdRef.current++, text: `☕ +${earnedFromCup} BC`, positive: true }]);
-    } else if (queueSkip) {
+    if (queueSkip) {
       repDelta = -0.2;
       setBubbles([{ id: bubbleIdRef.current++, text: '😠 Antrean Lama!', positive: false }]);
     } else if (!priceOk) {
       repDelta = -0.2;
       setBubbles([{ id: bubbleIdRef.current++, text: '😠 Kemahalan!', positive: false }]);
     } else {
-      nextIng.coffee -= s.recipe.coffee;
-      nextIng.milk -= s.recipe.milk;
-      nextIng.sugar -= s.recipe.sugar;
-      nextIng.cups -= 1;
-
-      earnedFromCup = Math.max(1, Math.round(s.pricePerCup * mult));
+      const hpp = getRecipeCostPerCup(s.recipe, coolerLvl);
+      const gross = Math.round(s.pricePerCup * mult);
+      earnedFromCup = Math.max(1, gross - hpp);
       cupSold = 1;
       const evalRes = evaluateRecipeScore(s.recipe);
       const isHappy = evalRes.score >= 0.78 && Math.random() < evalRes.score;
@@ -502,8 +646,7 @@ export function App() {
 
     setSave((curr) => ({
       ...curr,
-      bcoinBalance: Math.max(0, curr.bcoinBalance + earnedFromCup - spendOnRestock),
-      ingredients: nextIng,
+      bcoinBalance: Math.max(0, curr.bcoinBalance + earnedFromCup),
       reputation: Math.max(5, Math.min(100, Math.round((curr.reputation + repDelta) * 10) / 10)),
       popularity: Math.max(5, Math.min(100, Math.round((curr.popularity + popDelta) * 10) / 10)),
       totalCupsSold: curr.totalCupsSold + cupSold,
@@ -521,40 +664,41 @@ export function App() {
       const incomeMult = incomeBoostRef.current > 0 ? 2 : 1;
       const mult = (1 + s.prestigeLevel * 0.5) * incomeMult;
 
-      // 1. Rush & BEANS booster timers
-      setRushSecLeft((r) => (r > 0 ? r - 1 : 0));
-      setRushCooldown((c) => (c > 0 ? c - 1 : 0));
-      setIncomeBoostSecLeft((b) => (b > 0 ? b - 1 : 0));
+      // 1. BEANS booster timer (dihitung dari timestamp agar tidak hilang saat refresh)
+      setIncomeBoostSecLeft(getRemainingSeconds(s.incomeBoostUntil));
 
       // 2. Day progression (every DAY_DURATION_SEC = 120s)
       setDaySec((prev) => {
         if (prev + 1 >= DAY_DURATION_SEC) {
-          const nextW = rollWeather();
+          const nextW = rollWeather(weatherRef.current.id);
           const nextN = rollDailyNews();
           setWeather(nextW);
           setNews(nextN);
 
           setSave((curr) => {
             const currLoc = LOCATIONS.find((l) => l.id === curr.locationId) ?? LOCATIONS[0];
+            const nextDay = curr.day + 1;
             let nextLocId = curr.locationId;
             let rent = currLoc.rent;
             if (curr.bcoinBalance < rent) {
-              nextLocId = 'smallstore';
+              nextLocId = 'residential';
               rent = 0;
-              setStatusMsg('BCoin kurang untuk sewa! Kedai pindah ke Kedai Ruko.');
+              setStatusMsg('BCoin kurang untuk sewa! Kedai pindah ke Komplek Warga.');
             } else {
-              setStatusMsg(`Hari ${curr.day + 1}: ${nextW.emoji} ${nextW.label}!`);
+              setStatusMsg(`Hari ${nextDay}: ${nextW.emoji} ${nextW.label}!`);
             }
 
+            const hasBarista = curr.proBaristaUntilDay >= nextDay;
             const autoMode: ServeMode =
               nextW.id === 'rainy' || nextW.id === 'cloudy' ? 'hot' : 'cold';
 
             return {
               ...curr,
-              day: curr.day + 1,
+              day: nextDay,
               locationId: nextLocId,
               bcoinBalance: Math.max(0, curr.bcoinBalance - rent),
-              recipe: curr.autoServeMode ? { ...curr.recipe, mode: autoMode } : curr.recipe,
+              rushMultiplier: curr.rushUntilDay >= nextDay ? curr.rushMultiplier : 1,
+              recipe: hasBarista ? { ...curr.recipe, mode: autoMode } : curr.recipe,
               lastActiveAt: new Date().toISOString(),
             };
           });
@@ -578,7 +722,15 @@ export function App() {
       }
 
       cloudSyncCounter += 1;
-      if (cloudSyncCounter >= 12) {
+      if (cloudSyncCounter % 5 === 0) {
+        const snapshot = { ...saveRef.current, lastActiveAt: new Date().toISOString() };
+        try {
+          localStorage.setItem(LOCAL_SAVE_KEY, JSON.stringify(snapshot));
+        } catch {
+          // ignore
+        }
+      }
+      if (cloudSyncCounter >= CLOUD_SYNC_INTERVAL_SEC) {
         cloudSyncCounter = 0;
         if (userRef.current) {
           persistCloudSave({ ...saveRef.current, lastActiveAt: new Date().toISOString() }, userRef.current);
@@ -586,7 +738,41 @@ export function App() {
       }
     }, 1000);
 
-    return () => window.clearInterval(timer);
+    const flushActivity = () => {
+      const snapshot = { ...saveRef.current, lastActiveAt: new Date().toISOString() };
+      try {
+        localStorage.setItem(LOCAL_SAVE_KEY, JSON.stringify(snapshot));
+      } catch {
+        // ignore
+      }
+      if (userRef.current) {
+        persistCloudSave(snapshot, userRef.current);
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') flushActivity();
+    };
+
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      const hasUnsaved =
+        (userRef.current && hasPendingCloudSaveRef.current) || localSaveFailedRef.current;
+      if (hasUnsaved) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+
+    window.addEventListener('pagehide', flushActivity);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('pagehide', flushActivity);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [persistCloudSave]);
 
   const handleSaveUsername = async (raw: string): Promise<string | null> => {
@@ -603,43 +789,36 @@ export function App() {
     return null;
   };
 
-  const getDiscountedCost = (cost: number) =>
-    hasCoolerDiscount ? Math.max(1, Math.round(cost * 0.75)) : cost;
-
-  const buyIngredient = (key: keyof Ingredients, amount: number, rawCost: number) => {
-    const cost = getDiscountedCost(rawCost);
+  const buyUpgrade = (id: string) => {
+    const upg = UPGRADES.find((u) => u.id === id);
+    if (!upg) return;
+    const currLvl = getUpgradeLevel(save, id);
+    if (currLvl >= MAX_UPGRADE_LEVEL) return;
+    const cost = getUpgradeCost(upg, currLvl);
     if (save.bcoinBalance < cost) {
-      setStatusMsg('BCoin tidak cukup!');
+      setStatusMsg(`BCoin tidak cukup! Butuh ${cost.toLocaleString()} BCoin.`);
       return;
     }
+    const nextLvl = currLvl + 1;
     const next: SaveState = {
       ...save,
       bcoinBalance: save.bcoinBalance - cost,
-      ingredients: { ...save.ingredients, [key]: save.ingredients[key] + amount },
+      upgrades: save.upgrades.includes(id) ? save.upgrades : [...save.upgrades, id],
+      upgradeLevels: { ...save.upgradeLevels, [id]: nextLvl },
     };
     setSave(next);
     persistCloudSave(next, user);
-  };
-
-  const buyUpgrade = (id: string, cost: number) => {
-    if (save.upgrades.includes(id)) return;
-    if (save.bcoinBalance < cost) {
-      setStatusMsg('BCoin tidak cukup untuk upgrade!');
-      return;
-    }
-    const next: SaveState = {
-      ...save,
-      bcoinBalance: save.bcoinBalance - cost,
-      upgrades: [...save.upgrades, id],
-    };
-    setSave(next);
-    persistCloudSave(next, user);
-    setStatusMsg('Upgrade berhasil dipasang!');
+    setStatusMsg(`${upg.emoji} ${upg.name} naik ke Lv.${nextLvl}!`);
   };
 
   const buyBranch = (branchId: string) => {
     const branch = BRANCHES.find((b) => b.id === branchId);
     if (!branch) return;
+    if (!save.unlockedLocations.includes(branchId)) {
+      const targetLoc = LOCATIONS.find((l) => l.id === branchId);
+      setStatusMsg(`Unlock lokasi ${targetLoc?.name ?? branchId} dulu sebelum buka cabang!`);
+      return;
+    }
     const currLvl = save.branches[branchId] ?? 0;
     if (currLvl >= MAX_BRANCH_LEVEL) return;
     const cost = getBranchCost(branch, currLvl);
@@ -683,9 +862,15 @@ export function App() {
 
   const handlePrestige = () => {
     if (!save.claimedTiers.includes(6)) return;
+    const remainingProDays = save.proBaristaUntilDay >= save.day ? save.proBaristaUntilDay - save.day : -1;
+    const remainingRushDays =
+      isRushActive && save.rushMultiplier === 4 ? save.rushUntilDay - save.day : -1;
     const next: SaveState = {
       ...DEFAULT_SAVE,
       beansBalance: save.beansBalance,
+      proBaristaUntilDay: remainingProDays >= 0 ? 1 + remainingProDays : 0,
+      rushUntilDay: remainingRushDays >= 0 ? 1 + remainingRushDays : 0,
+      rushMultiplier: remainingRushDays >= 0 ? 4 : 1,
       prestigeLevel: save.prestigeLevel + 1,
       totalCupsSold: save.totalCupsSold,
       totalProfit: save.totalProfit,
@@ -715,81 +900,234 @@ export function App() {
   };
 
   const buyIncomeBoost = () => {
+    if (getRemainingSeconds(save.incomeBoostUntil) > 0) {
+      setStatusMsg('⚡ Turbo Pendapatan 2x masih aktif! Tidak dapat ditumpuk.');
+      return;
+    }
     if (save.beansBalance < INCOME_BOOST_COST_BEANS) {
       setStatusMsg('BEANS tidak cukup untuk Turbo 2x!');
       if (user) setSaweriaModalOpen(true);
       return;
     }
+    const until = new Date(Date.now() + INCOME_BOOST_DURATION_SEC * 1000).toISOString();
     const next: SaveState = {
       ...save,
       beansBalance: save.beansBalance - INCOME_BOOST_COST_BEANS,
+      incomeBoostUntil: until,
     };
     setSave(next);
+    setIncomeBoostSecLeft(INCOME_BOOST_DURATION_SEC);
     persistCloudSave(next, user);
-    setIncomeBoostSecLeft((sec) => sec + INCOME_BOOST_DURATION_SEC);
     setStatusMsg('⚡ Turbo Pendapatan 2x aktif selama 5 menit!');
   };
 
-  const buyInstantRush = () => {
-    if (save.beansBalance < INSTANT_RUSH_COST_BEANS) {
-      setStatusMsg('BEANS tidak cukup untuk Instan Rush Hour!');
+  const buyMegaRush = () => {
+    if (isRushActive) {
+      setStatusMsg('🔥 Rush Hour masih aktif! Hanya boleh aktif satu dalam satu waktu.');
+      return;
+    }
+    if (save.beansBalance < MEGA_RUSH_COST_BEANS) {
+      setStatusMsg('BEANS tidak cukup untuk Mega Rush Hour 4x!');
       if (user) setSaweriaModalOpen(true);
       return;
     }
+    const untilDay = save.day + MEGA_RUSH_DAYS - 1;
     const next: SaveState = {
       ...save,
-      beansBalance: save.beansBalance - INSTANT_RUSH_COST_BEANS,
+      beansBalance: save.beansBalance - MEGA_RUSH_COST_BEANS,
+      rushUntilDay: untilDay,
+      rushMultiplier: 4,
     };
     setSave(next);
     persistCloudSave(next, user);
-    setRushSecLeft(RUSH_DURATION_SEC);
-    setRushCooldown(0);
-    setStatusMsg('🔥 Instan Rush Hour 2x Pembeli aktif!');
+    setStatusMsg(`💎 Mega Rush Hour 4x Pembeli aktif selama ${MEGA_RUSH_DAYS} hari game!`);
   };
 
-  const changeWeatherWithBeans = (targetId: WeatherId) => {
-    if (weather.id === targetId) {
-      setStatusMsg(`Cuaca saat ini sudah ${weather.label}.`);
+  const buyProBarista = () => {
+    if (save.proBaristaUntilDay >= save.day) {
+      setStatusMsg('👨‍🍳 Barista Profesional masih aktif! Tidak dapat ditumpuk.');
       return;
     }
-    if (save.beansBalance < CHANGE_WEATHER_COST_BEANS) {
-      setStatusMsg('BEANS tidak cukup untuk ubah cuaca!');
+    if (save.beansBalance < PRO_BARISTA_COST_BEANS) {
+      setStatusMsg('BEANS tidak cukup untuk hire Barista Profesional!');
       if (user) setSaweriaModalOpen(true);
       return;
     }
-    const nextW = WEATHERS[targetId];
+    const untilDay = save.day + PRO_BARISTA_DAYS - 1;
     const autoMode: ServeMode =
-      nextW.id === 'rainy' || nextW.id === 'cloudy' ? 'hot' : 'cold';
+      weather.id === 'rainy' || weather.id === 'cloudy' ? 'hot' : 'cold';
     const next: SaveState = {
       ...save,
-      beansBalance: save.beansBalance - CHANGE_WEATHER_COST_BEANS,
-      recipe: save.autoServeMode ? { ...save.recipe, mode: autoMode } : save.recipe,
+      beansBalance: save.beansBalance - PRO_BARISTA_COST_BEANS,
+      proBaristaUntilDay: untilDay,
+      recipe: { ...save.recipe, mode: autoMode },
     };
     setSave(next);
     persistCloudSave(next, user);
-    setWeather(nextW);
-    setStatusMsg(`${nextW.emoji} Cuaca diubah menjadi ${nextW.label}!`);
+    setStatusMsg(`👨‍🍳 Barista Profesional aktif untuk ${PRO_BARISTA_DAYS} hari game!`);
+  };
+
+  const requestConvertBeansConfirm = (amt: number) => {
+    setBeansConfirm({
+      title: `🪙 TUKAR ${amt} BEANS`,
+      description: `Menukarkan ${amt} BEANS menjadi ${(amt * BEANS_TO_BCOIN_RATE).toLocaleString()} BCoin untuk modal kedai.`,
+      effectText: `+${(amt * BEANS_TO_BCOIN_RATE).toLocaleString()} BCoin langsung masuk ke saldo kedai`,
+      costBeans: amt,
+      onConfirm: () => convertBeansToBCoin(amt),
+    });
+  };
+
+  const requestIncomeBoostConfirm = () => {
+    if (getRemainingSeconds(save.incomeBoostUntil) > 0) {
+      setStatusMsg('⚡ Turbo Pendapatan 2x masih aktif! Tidak dapat ditumpuk.');
+      return;
+    }
+    setBeansConfirm({
+      title: '⚡ TURBO PENDAPATAN 2X',
+      description: 'Mengaktifkan pengganda pendapatan untuk seluruh penjualan kedai dan pasif cabang.',
+      effectText: '2x pendapatan penjualan & pasif cabang selama 5 menit (tahan refresh)',
+      costBeans: INCOME_BOOST_COST_BEANS,
+      onConfirm: buyIncomeBoost,
+    });
+  };
+
+  const requestMegaRushConfirm = () => {
+    if (isRushActive) {
+      setStatusMsg('🔥 Rush Hour masih aktif! Hanya boleh aktif satu dalam satu waktu.');
+      return;
+    }
+    setBeansConfirm({
+      title: '💎 MEGA RUSH HOUR 4X TRAFIK',
+      description: `Mengaktifkan lonjakan keramaian selama ${MEGA_RUSH_DAYS} hari game tanpa memicu cooldown gratis.`,
+      effectText: `4x pejalan kaki & +125% kecepatan pembeli selama ${MEGA_RUSH_DAYS} hari game`,
+      costBeans: MEGA_RUSH_COST_BEANS,
+      onConfirm: buyMegaRush,
+    });
+  };
+
+  const requestProBaristaConfirm = () => {
+    if (save.proBaristaUntilDay >= save.day) {
+      setStatusMsg('👨‍🍳 Barista Profesional masih aktif! Tidak dapat ditumpuk.');
+      return;
+    }
+    setBeansConfirm({
+      title: '👨‍🍳 HIRE BARISTA PROFESIONAL',
+      description: 'Mempekerjakan Barista Profesional agar sajian Es Kopi / Kopi Panas otomatis mengikuti cuaca.',
+      effectText: `Otomatis atur Hot/Cold setiap pergantian hari selama ${PRO_BARISTA_DAYS} hari game`,
+      costBeans: PRO_BARISTA_COST_BEANS,
+      onConfirm: buyProBarista,
+    });
   };
 
   const triggerRushHour = () => {
-    if (rushSecLeft > 0 || rushCooldown > 0) return;
-    setRushSecLeft(RUSH_DURATION_SEC);
-    setRushCooldown(RUSH_DURATION_SEC + RUSH_COOLDOWN_SEC);
-    setStatusMsg('🔥 RUSH HOUR! Pembeli 2x lebih ramai selama 30 detik!');
+    if (isRushActive || rushCooldownDaysLeft > 0) return;
+    const untilDay = save.day + RUSH_FREE_DAYS - 1;
+    const cooldownUntilDay = untilDay + RUSH_FREE_COOLDOWN_DAYS;
+    const next: SaveState = {
+      ...save,
+      rushUntilDay: untilDay,
+      rushMultiplier: 2,
+      rushCooldownUntilDay: cooldownUntilDay,
+    };
+    setSave(next);
+    persistCloudSave(next, user);
+    setStatusMsg(`🔥 Rush Hour 2x Pembeli aktif (${RUSH_FREE_DAYS} hari • CD ${RUSH_FREE_COOLDOWN_DAYS} hari)!`);
   };
 
-  const cycleLocation = (dir: -1 | 1) => {
-    const idx = LOCATIONS.findIndex((l) => l.id === save.locationId);
-    const nextIdx = (idx + dir + LOCATIONS.length) % LOCATIONS.length;
-    setSave((s) => ({ ...s, locationId: LOCATIONS[nextIdx].id }));
+  const unlockLocation = (locId: string) => {
+    const loc = LOCATIONS.find((l) => l.id === locId);
+    if (!loc || save.unlockedLocations.includes(locId)) return;
+    if (save.reputation < loc.reqRep) {
+      setStatusMsg(`Reputasi minimal ${loc.reqRep}% untuk membuka ${loc.name}!`);
+      return;
+    }
+    if (save.totalCupsSold < loc.reqCups) {
+      setStatusMsg(`Penjualan minimal ${loc.reqCups.toLocaleString()} gelas untuk membuka ${loc.name}!`);
+      return;
+    }
+    const totalUpfront = loc.unlockCost + loc.rent;
+    if (save.bcoinBalance < totalUpfront) {
+      setStatusMsg(
+        `Butuh ${totalUpfront.toLocaleString()} BCoin (Izin ${loc.unlockCost.toLocaleString()} + Sewa ${loc.rent})!`
+      );
+      return;
+    }
+    const next: SaveState = {
+      ...save,
+      bcoinBalance: save.bcoinBalance - totalUpfront,
+      locationId: loc.id,
+      unlockedLocations: [...save.unlockedLocations, loc.id],
+    };
+    setSave(next);
+    persistCloudSave(next, user);
+    setStatusMsg(`${loc.emoji} ${loc.name} berhasil dibuka & disewa!`);
+  };
+
+  const moveToLocation = (locId: string) => {
+    if (save.locationId === locId) return;
+    const loc = LOCATIONS.find((l) => l.id === locId);
+    if (!loc) return;
+    if (!save.unlockedLocations.includes(locId)) {
+      unlockLocation(locId);
+      return;
+    }
+    if (save.bcoinBalance < loc.rent) {
+      setStatusMsg(`BCoin tidak cukup untuk sewa di muka (${loc.rent.toLocaleString()} BC)!`);
+      return;
+    }
+    const next: SaveState = {
+      ...save,
+      bcoinBalance: save.bcoinBalance - loc.rent,
+      locationId: loc.id,
+    };
+    setSave(next);
+    persistCloudSave(next, user);
+    setStatusMsg(
+      loc.rent === 0
+        ? `Pindah ke ${loc.emoji} ${loc.name} (Gratis).`
+        : `Pindah ke ${loc.emoji} ${loc.name} (-${loc.rent} BC sewa di muka).`
+    );
   };
 
   const handleLogout = async () => {
     if (!supabase) return;
     await supabase.auth.signOut();
+    syncedUserIdRef.current = null;
+    try {
+      localStorage.removeItem(LAST_USER_KEY);
+    } catch {
+      // ignore
+    }
     setUser(null);
     setUsername(null);
     setStatusMsg('Keluar berhasil (mode tamu).');
+  };
+
+  const resolveCloudConflict = (choice: 'cloud' | 'local') => {
+    if (!cloudConflict) return;
+    const { user: loggedUser, cloud, local } = cloudConflict;
+    try {
+      localStorage.setItem(LAST_USER_KEY, loggedUser.id);
+    } catch {
+      // ignore
+    }
+    if (choice === 'cloud') {
+      const withOffline = applyOfflineProgress(cloud);
+      setSave(withOffline);
+      persistCloudSave(withOffline, loggedUser);
+      setStatusMsg('Menggunakan progres Cloud (DB).');
+    } else {
+      // Pertahankan saldo BEANS premium dari Cloud agar tidak hilang
+      const mergedLocal: SaveState = {
+        ...local,
+        beansBalance: Math.max(cloud.beansBalance, local.beansBalance),
+        lastActiveAt: new Date().toISOString(),
+      };
+      setSave(mergedLocal);
+      persistCloudSave(mergedLocal, loggedUser);
+      setStatusMsg('Progres lokal disimpan ke Cloud!');
+    }
+    setCloudConflict(null);
   };
 
   return (
@@ -805,8 +1143,9 @@ export function App() {
           isSelling={true}
           progress={(daySec / DAY_DURATION_SEC) * 100}
           bubbles={bubbles}
-          cupsLeftEstimate={maxCupsPossible}
           serveIntervalSec={serveIntervalSec}
+          trafficMultiplier={effectiveTrafficMultiplier}
+          buyInterestScore={buyInterestScore}
           onServeCustomer={serveOneCustomer}
         />
 
@@ -845,29 +1184,24 @@ export function App() {
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              <div className="pixel-panel flex w-fit items-center gap-2 bg-[#1a1412]/95 px-2 py-0.5 text-[10px] font-bold text-amber-100">
-                <span>☕{save.ingredients.coffee}</span>
-                <span>🥛{save.ingredients.milk}</span>
-                <span>🍯{save.ingredients.sugar}</span>
-                <span>🥤{save.ingredients.cups}</span>
+            {(incomeBoostSecLeft > 0 || ownedBranchCount > 0) && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {incomeBoostSecLeft > 0 && (
+                  <div className="pixel-panel flex w-fit items-center gap-1 bg-purple-950/95 px-2 py-0.5 text-[10px] font-bold text-purple-200">
+                    <Zap className="h-3 w-3 text-amber-300" />
+                    <span>2x ({incomeBoostSecLeft}d)</span>
+                  </div>
+                )}
+
+                {ownedBranchCount > 0 && (
+                  <div className="pixel-panel flex w-fit items-center gap-1 bg-[#1a1412]/95 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                    <span>
+                      🏪 {ownedBranchCount} (+{branchIncomePerMin.toLocaleString()} BC/mnt)
+                    </span>
+                  </div>
+                )}
               </div>
-
-              {incomeBoostSecLeft > 0 && (
-                <div className="pixel-panel flex w-fit items-center gap-1 bg-purple-950/95 px-2 py-0.5 text-[10px] font-bold text-purple-200">
-                  <Zap className="h-3 w-3 text-amber-300" />
-                  <span>2x ({incomeBoostSecLeft}d)</span>
-                </div>
-              )}
-
-              {ownedBranchCount > 0 && (
-                <div className="pixel-panel flex w-fit items-center gap-1 bg-[#1a1412]/95 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
-                  <span>
-                    🏪 {ownedBranchCount} (+{branchIncomePerMin.toLocaleString()} BC/mnt)
-                  </span>
-                </div>
-              )}
-            </div>
+            )}
           </div>
 
           <div className="pointer-events-auto flex items-center gap-1.5">
@@ -930,76 +1264,26 @@ export function App() {
 
         {/* Tab Body */}
         <div className="flex-1 overflow-y-auto p-3">
-          {prepTab === 'shop' && (
-            <div className="space-y-2.5">
-              {/* Auto-Restock Toggle */}
-              <div className="pixel-panel flex items-center justify-between bg-[#2a201b] px-3 py-2 text-xs">
-                <div>
-                  <p className="font-bold text-amber-200">🤖 Auto-Restock Supplier</p>
-                  <p className="text-[10px] text-amber-100/70">
-                    Beli bahan otomatis saat stok habis {hasCoolerDiscount ? '(Diskon 25% aktif!)' : ''}
-                  </p>
-                </div>
-                <button
-                  onClick={() => setSave((s) => ({ ...s, autoRestock: !s.autoRestock }))}
-                  className={`pixel-btn px-3 py-1 text-[11px] font-bold ${
-                    save.autoRestock ? 'bg-emerald-400 text-slate-950' : 'bg-[#1a1412] text-slate-300'
-                  }`}
-                >
-                  {save.autoRestock ? 'ON' : 'OFF'}
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                {SHOP_ITEMS.map((item) => {
-                  const uCost = getDiscountedCost(item.unitCost);
-                  const bCost = getDiscountedCost(item.bulkCost);
-                  return (
-                    <div
-                      key={item.key}
-                      className="pixel-panel bg-[#2a201b] flex items-center justify-between p-3"
-                    >
-                      <div>
-                        <p className="text-xs font-bold text-white">{item.label}</p>
-                        <p className="mt-0.5 text-[11px] text-slate-400">
-                          Stok: <strong className="text-amber-300">{save.ingredients[item.key]}</strong>
-                        </p>
-                      </div>
-                      <div className="flex gap-1.5">
-                        <button
-                          onClick={() => buyIngredient(item.key, item.unitAmt, item.unitCost)}
-                          className="pixel-btn bg-amber-500/25 px-2.5 py-1.5 text-[11px] font-bold text-amber-200"
-                        >
-                          +{item.unitAmt} ({uCost} BC)
-                        </button>
-                        <button
-                          onClick={() => buyIngredient(item.key, item.bulkAmt, item.bulkCost)}
-                          className="pixel-btn bg-emerald-500/25 px-2.5 py-1.5 text-[11px] font-bold text-emerald-200"
-                        >
-                          +{item.bulkAmt} ({bCost} BC)
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
           {prepTab === 'recipe' && (
             <div className="mx-auto max-w-md space-y-2.5">
               {/* Hot vs Cold Mode + Auto Switch */}
               <div className="pixel-panel bg-[#2a201b] p-3">
                 <div className="mb-2 flex items-center justify-between text-xs">
-                  <span className="font-bold text-white">Sajian ({Math.round(weatherDemand * 100)}% minat)</span>
-                  <button
-                    onClick={() => setSave((s) => ({ ...s, autoServeMode: !s.autoServeMode }))}
-                    className={`pixel-btn px-2 py-0.5 text-[10px] font-bold ${
-                      save.autoServeMode ? 'bg-cyan-400 text-slate-950' : 'bg-[#1a1412] text-slate-300'
-                    }`}
-                  >
-                    Auto Cuaca: {save.autoServeMode ? 'ON' : 'OFF'}
-                  </button>
+                  <span className="font-bold text-white">
+                    Sajian ({Math.round(effectiveWeatherDemand * 100)}% minat)
+                  </span>
+                  {hasProBarista ? (
+                    <span className="pixel-panel bg-cyan-500/20 px-2 py-0.5 text-[10px] font-bold text-cyan-200">
+                      👨‍🍳 Barista Pro ({proBaristaDaysLeft} hari)
+                    </span>
+                  ) : (
+                    <button
+                      onClick={requestProBaristaConfirm}
+                      className="pixel-btn bg-[#1a1412] px-2 py-0.5 text-[10px] font-bold text-amber-300 hover:bg-amber-500/20"
+                    >
+                      👨‍🍳 Hire Barista Pro
+                    </button>
+                  )}
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <button
@@ -1072,7 +1356,8 @@ export function App() {
                 <div>
                   <p className="text-xs font-bold text-white">💰 Harga Jual / Gelas</p>
                   <p className="text-[10px] text-slate-300">
-                    Saran {activeLocation.name}: ~{activeLocation.idealPrice} BC
+                    Saran {activeLocation.name}: ~{activeLocation.idealPrice} BC • HPP {cupCost} BC
+                    {coolerLevel > 0 ? ` (-${coolerLevel * 4}%)` : ''}
                   </p>
                 </div>
                 <div className="flex items-center gap-3">
@@ -1097,69 +1382,101 @@ export function App() {
           )}
 
           {prepTab === 'location' && (
-            <div className="mx-auto max-w-md space-y-3">
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => cycleLocation(-1)}
-                  className="pixel-btn flex h-12 w-10 shrink-0 items-center justify-center bg-[#2a201b] text-amber-300"
-                  aria-label="Lokasi sebelumnya"
-                >
-                  <ChevronLeft className="h-5 w-5" />
-                </button>
-
-                <div className="pixel-panel flex-1 bg-[#2a201b] p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-sm font-bold text-white">
-                      {activeLocation.emoji} {activeLocation.name}
-                    </p>
-                    <span className="pixel-panel bg-[#140f0d] px-2 py-0.5 text-[11px] font-bold text-amber-300">
-                      {activeLocation.rent === 0 ? 'Gratis' : `${activeLocation.rent} BC/hari`}
-                    </span>
+            <div className="mx-auto max-w-2xl space-y-2.5">
+              <div className="pixel-panel grid grid-cols-3 gap-2 bg-[#2a201b] p-2.5 text-[10px]">
+                <div>
+                  <div className="mb-1 flex justify-between text-slate-300">
+                    <span>Popularitas</span>
+                    <span>{save.popularity}%</span>
                   </div>
-                  <p className="mt-1 text-[11px] text-slate-300">{activeLocation.description}</p>
-                  <div className="mt-2.5 grid grid-cols-2 gap-2 text-[10px]">
-                    <div>
-                      <div className="mb-1 flex justify-between text-slate-300">
-                        <span>Popularitas</span>
-                        <span>{save.popularity}%</span>
-                      </div>
-                      <div className="h-2 overflow-hidden bg-[#140f0d]">
-                        <div className="h-full bg-cyan-400" style={{ width: `${save.popularity}%` }} />
-                      </div>
-                    </div>
-                    <div>
-                      <div className="mb-1 flex justify-between text-slate-300">
-                        <span>Reputasi</span>
-                        <span>{save.reputation}%</span>
-                      </div>
-                      <div className="h-2 overflow-hidden bg-[#140f0d]">
-                        <div className="h-full bg-emerald-400" style={{ width: `${save.reputation}%` }} />
-                      </div>
-                    </div>
+                  <div className="h-2 overflow-hidden bg-[#140f0d]">
+                    <div className="h-full bg-cyan-400" style={{ width: `${save.popularity}%` }} />
                   </div>
                 </div>
-
-                <button
-                  onClick={() => cycleLocation(1)}
-                  className="pixel-btn flex h-12 w-10 shrink-0 items-center justify-center bg-[#2a201b] text-amber-300"
-                  aria-label="Lokasi berikutnya"
-                >
-                  <ChevronRight className="h-5 w-5" />
-                </button>
+                <div>
+                  <div className="mb-1 flex justify-between text-slate-300">
+                    <span>Reputasi</span>
+                    <span>{save.reputation}%</span>
+                  </div>
+                  <div className="h-2 overflow-hidden bg-[#140f0d]">
+                    <div className="h-full bg-emerald-400" style={{ width: `${save.reputation}%` }} />
+                  </div>
+                </div>
+                <div className="flex flex-col justify-center text-right">
+                  <span className="text-slate-300">Terjual Tercatat</span>
+                  <strong className="text-xs text-amber-300">
+                    {save.totalCupsSold.toLocaleString()} gelas
+                  </strong>
+                </div>
               </div>
 
-              <div className="flex flex-wrap justify-center gap-1.5">
-                {LOCATIONS.map((loc) => (
-                  <button
-                    key={loc.id}
-                    onClick={() => setSave((s) => ({ ...s, locationId: loc.id }))}
-                    className={`pixel-btn px-2.5 py-1 text-[10px] font-semibold ${
-                      save.locationId === loc.id ? 'bg-amber-400 text-slate-950' : 'bg-[#2a201b] text-slate-300'
-                    }`}
-                  >
-                    {loc.emoji} {loc.name.split(' ')[0]}
-                  </button>
-                ))}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {LOCATIONS.map((loc) => {
+                  const isCurrent = save.locationId === loc.id;
+                  const unlocked = save.unlockedLocations.includes(loc.id);
+                  const repOk = save.reputation >= loc.reqRep;
+                  const cupsOk = save.totalCupsSold >= loc.reqCups;
+                  const canUnlock =
+                    repOk && cupsOk && save.bcoinBalance >= loc.unlockCost + loc.rent;
+
+                  return (
+                    <div
+                      key={loc.id}
+                      className={`pixel-panel flex items-center justify-between gap-2 p-3 ${
+                        isCurrent ? 'border-amber-400 bg-amber-950/35' : 'bg-[#2a201b]'
+                      }`}
+                    >
+                      <div className="min-w-0 pr-1">
+                        <p className="text-xs font-bold text-white">
+                          {loc.emoji} {loc.name}{' '}
+                          <span className="text-[10px] text-amber-300">
+                            {loc.rent === 0 ? '(Gratis)' : `(${loc.rent} BC/hari)`}
+                          </span>
+                        </p>
+                        {unlocked ? (
+                          <p className="mt-0.5 text-[10px] text-slate-300">{loc.description}</p>
+                        ) : (
+                          <p className="mt-0.5 text-[10px] text-slate-300">
+                            Syarat:{' '}
+                            <span className={repOk ? 'text-emerald-300' : 'text-rose-300'}>
+                              Rep {loc.reqRep}%
+                            </span>{' '}
+                            •{' '}
+                            <span className={cupsOk ? 'text-emerald-300' : 'text-rose-300'}>
+                              {loc.reqCups.toLocaleString()} gelas
+                            </span>{' '}
+                            • Izin {loc.unlockCost.toLocaleString()} BC
+                          </p>
+                        )}
+                      </div>
+
+                      {isCurrent ? (
+                        <span className="pixel-panel shrink-0 bg-amber-400 px-2.5 py-1.5 text-[10px] font-bold text-slate-950">
+                          Aktif
+                        </span>
+                      ) : unlocked ? (
+                        <button
+                          onClick={() => moveToLocation(loc.id)}
+                          className="pixel-btn shrink-0 bg-emerald-400 px-2.5 py-1.5 text-[10px] font-bold text-slate-950"
+                        >
+                          {loc.rent === 0 ? 'Pindah' : `Pindah (${loc.rent} BC)`}
+                        </button>
+                      ) : (
+                        <button
+                          onClick={() => unlockLocation(loc.id)}
+                          className={`pixel-btn flex shrink-0 items-center gap-1 px-2.5 py-1.5 text-[10px] font-bold ${
+                            canUnlock
+                              ? 'bg-cyan-400 text-slate-950'
+                              : 'bg-[#1a1412] text-slate-400'
+                          }`}
+                        >
+                          <Lock className="h-3 w-3" />
+                          <span>{(loc.unlockCost + loc.rent).toLocaleString()} BC</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1196,7 +1513,9 @@ export function App() {
               {expSubTab === 'upgrade' && (
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {UPGRADES.map((upg) => {
-                    const owned = save.upgrades.includes(upg.id);
+                    const lvl = getUpgradeLevel(save, upg.id);
+                    const isMax = lvl >= MAX_UPGRADE_LEVEL;
+                    const cost = getUpgradeCost(upg, lvl);
                     return (
                       <div
                         key={upg.id}
@@ -1204,18 +1523,21 @@ export function App() {
                       >
                         <div className="pr-2">
                           <p className="text-xs font-bold text-white">
-                            {upg.emoji} {upg.name}
+                            {upg.emoji} {upg.name}{' '}
+                            <span className="text-amber-300">
+                              {lvl > 0 ? `(Lv.${lvl}/${MAX_UPGRADE_LEVEL})` : ''}
+                            </span>
                           </p>
                           <p className="mt-0.5 text-[10px] text-slate-300">{upg.description}</p>
                         </div>
                         <button
-                          onClick={() => buyUpgrade(upg.id, upg.cost)}
-                          disabled={owned}
+                          onClick={() => buyUpgrade(upg.id)}
+                          disabled={isMax}
                           className={`pixel-btn shrink-0 px-3 py-1.5 text-[11px] font-bold ${
-                            owned ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-400 text-slate-950'
+                            isMax ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-400 text-slate-950'
                           }`}
                         >
-                          {owned ? 'Dimiliki' : `${upg.cost} BC`}
+                          {isMax ? 'MAX' : `${lvl === 0 ? 'Beli' : 'Up'} ${cost.toLocaleString()} BC`}
                         </button>
                       </div>
                     );
@@ -1235,6 +1557,7 @@ export function App() {
                     {BRANCHES.map((b) => {
                       const lvl = save.branches[b.id] ?? 0;
                       const isMax = lvl >= MAX_BRANCH_LEVEL;
+                      const locUnlocked = save.unlockedLocations.includes(b.id);
                       const cost = getBranchCost(b, lvl);
                       return (
                         <div
@@ -1249,17 +1572,27 @@ export function App() {
                               </span>
                             </p>
                             <p className="mt-0.5 text-[10px] text-slate-300">
-                              +{Math.round(b.incomePerMinPerLevel * prestigeMultiplier)} BC/mnt per level
+                              {locUnlocked
+                                ? `+${Math.round(b.incomePerMinPerLevel * prestigeMultiplier)} BC/mnt per level`
+                                : 'Unlock lokasi terkait dulu di tab Lokasi'}
                             </p>
                           </div>
                           <button
                             onClick={() => buyBranch(b.id)}
-                            disabled={isMax}
+                            disabled={isMax || !locUnlocked}
                             className={`pixel-btn shrink-0 px-2.5 py-1.5 text-[11px] font-bold ${
-                              isMax ? 'bg-emerald-500/20 text-emerald-300' : 'bg-emerald-400 text-slate-950'
+                              isMax
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : !locUnlocked
+                                  ? 'bg-[#1a1412] text-slate-400'
+                                  : 'bg-emerald-400 text-slate-950'
                             }`}
                           >
-                            {isMax ? 'MAX' : `${lvl === 0 ? 'Buka' : 'Up'} ${cost.toLocaleString()} BC`}
+                            {isMax
+                              ? 'MAX'
+                              : !locUnlocked
+                                ? 'Terkunci'
+                                : `${lvl === 0 ? 'Buka' : 'Up'} ${cost.toLocaleString()} BC`}
                           </button>
                         </div>
                       );
@@ -1367,7 +1700,7 @@ export function App() {
                   {[10, 50, 100, 500].map((amt) => (
                     <button
                       key={amt}
-                      onClick={() => convertBeansToBCoin(amt)}
+                      onClick={() => requestConvertBeansConfirm(amt)}
                       className="pixel-btn flex flex-col items-center bg-[#1a1412] px-2 py-2 text-center hover:bg-amber-500/20"
                     >
                       <span className="text-xs font-bold text-cyan-300">{amt} BEANS</span>
@@ -1391,59 +1724,69 @@ export function App() {
                     </p>
                   </div>
                   <button
-                    onClick={buyIncomeBoost}
-                    className="pixel-btn shrink-0 bg-purple-400 px-3 py-1.5 text-[11px] font-bold text-slate-950"
+                    onClick={requestIncomeBoostConfirm}
+                    disabled={incomeBoostSecLeft > 0}
+                    className={`pixel-btn shrink-0 px-3 py-1.5 text-[11px] font-bold ${
+                      incomeBoostSecLeft > 0
+                        ? 'bg-purple-500/20 text-purple-200'
+                        : 'bg-purple-400 text-slate-950'
+                    }`}
                   >
-                    {INCOME_BOOST_COST_BEANS} BEANS
+                    {incomeBoostSecLeft > 0
+                      ? `Aktif (${incomeBoostSecLeft}d)`
+                      : `${INCOME_BOOST_COST_BEANS} BEANS`}
                   </button>
                 </div>
 
                 <div className="pixel-panel flex items-center justify-between bg-[#2a201b] p-3">
                   <div className="pr-2">
-                    <p className="text-xs font-bold text-white">🔥 Instan Rush Hour 2x</p>
+                    <p className="text-xs font-bold text-white">💎 Mega Rush Hour 4x Trafik</p>
                     <p className="mt-0.5 text-[10px] text-slate-300">
-                      Langsung 2x pembeli 30 detik (lewati cooldown)
+                      {isRushActive
+                        ? `Aktif ${activeRushMultiplier}x (${rushDaysLeft} hari tersisa)`
+                        : `4x pejalan kaki (+125% pembeli) selama ${MEGA_RUSH_DAYS} hari game`}
                     </p>
                   </div>
                   <button
-                    onClick={buyInstantRush}
-                    className="pixel-btn shrink-0 bg-rose-400 px-3 py-1.5 text-[11px] font-bold text-slate-950"
+                    onClick={requestMegaRushConfirm}
+                    disabled={isRushActive}
+                    className={`pixel-btn shrink-0 px-3 py-1.5 text-[11px] font-bold ${
+                      isRushActive
+                        ? 'bg-rose-500/20 text-rose-200'
+                        : 'bg-cyan-400 text-slate-950'
+                    }`}
                   >
-                    {INSTANT_RUSH_COST_BEANS} BEANS
+                    {isRushActive
+                      ? `Aktif (${rushDaysLeft}h)`
+                      : `${MEGA_RUSH_COST_BEANS} BEANS`}
                   </button>
                 </div>
               </div>
 
-              {/* Ubah Cuaca */}
-              <div className="pixel-panel bg-[#2a201b] p-3">
-                <div className="mb-2 flex items-center justify-between">
+              {/* Hire Barista Profesional (180 Hari Game) */}
+              <div className="pixel-panel flex items-center justify-between bg-[#2a201b] p-3">
+                <div className="pr-2">
                   <p className="flex items-center gap-1.5 text-xs font-bold text-white">
-                    <CloudSun className="h-3.5 w-3.5 text-cyan-300" />
-                    <span>Ubah Cuaca Sekarang ({CHANGE_WEATHER_COST_BEANS} BEANS)</span>
+                    <ChefHat className="h-3.5 w-3.5 text-cyan-300" />
+                    <span>Hire Barista Profesional ({PRO_BARISTA_DAYS} Hari Game)</span>
                   </p>
-                  <span className="text-[10px] text-slate-300">
-                    Saat ini: {weather.emoji} {weather.label}
-                  </span>
+                  <p className="mt-0.5 text-[10px] text-slate-300">
+                    {hasProBarista
+                      ? `Aktif (${proBaristaDaysLeft} hari tersisa • otomatis atur Es Kopi / Kopi Panas tiap cuaca)`
+                      : 'Otomatis menyesuaikan sajian Es Kopi / Kopi Panas sesuai cuaca setiap hari'}
+                  </p>
                 </div>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  {(Object.values(WEATHERS) as WeatherInfo[]).map((w) => {
-                    const isCurrent = weather.id === w.id;
-                    return (
-                      <button
-                        key={w.id}
-                        onClick={() => changeWeatherWithBeans(w.id)}
-                        disabled={isCurrent}
-                        className={`pixel-btn px-2 py-2 text-[11px] font-bold ${
-                          isCurrent
-                            ? 'bg-cyan-500/20 text-cyan-200'
-                            : 'bg-[#1a1412] text-slate-200 hover:bg-cyan-500/20'
-                        }`}
-                      >
-                        {w.emoji} {w.label}
-                      </button>
-                    );
-                  })}
-                </div>
+                <button
+                  onClick={requestProBaristaConfirm}
+                  disabled={hasProBarista}
+                  className={`pixel-btn shrink-0 px-3 py-1.5 text-[11px] font-bold ${
+                    hasProBarista
+                      ? 'bg-cyan-500/20 text-cyan-200'
+                      : 'bg-cyan-400 text-slate-950'
+                  }`}
+                >
+                  {hasProBarista ? `Aktif (${proBaristaDaysLeft}h)` : `${PRO_BARISTA_COST_BEANS} BEANS`}
+                </button>
               </div>
             </div>
           )}
@@ -1451,9 +1794,8 @@ export function App() {
 
         {/* Floating Pixel Bottom Dock + Rush Hour Boost */}
         <div className="shrink-0 space-y-2 border-t-4 border-[#090706] bg-[#140f0d] px-3 py-2.5">
-          <div className="pixel-panel mx-auto grid max-w-lg grid-cols-5 gap-1 bg-[#1f1714] p-1">
+          <div className="pixel-panel mx-auto grid max-w-lg grid-cols-4 gap-1 bg-[#1f1714] p-1">
             {[
-              { id: 'shop' as const, label: 'Belanja', icon: ShoppingBag },
               { id: 'recipe' as const, label: 'Racikan', icon: Sliders },
               { id: 'location' as const, label: 'Lokasi', icon: MapPin },
               { id: 'upgrades' as const, label: 'Ekspansi', icon: Sparkles },
@@ -1476,24 +1818,47 @@ export function App() {
             })}
           </div>
 
-          <button
-            onClick={triggerRushHour}
-            disabled={rushSecLeft > 0 || rushCooldown > 0}
-            className={`font-display pixel-btn mx-auto flex w-full max-w-md items-center justify-center gap-2 py-2.5 text-xs font-bold ${
-              rushSecLeft > 0
-                ? 'bg-rose-500 text-white'
-                : rushCooldown > 0
-                  ? 'bg-[#2a201b] text-slate-400'
-                  : 'bg-amber-400 text-slate-950'
-            }`}
-          >
-            <Flame className="h-4 w-4" />
-            {rushSecLeft > 0
-              ? `RUSH HOUR AKTIF (${rushSecLeft}d) — 2X PEMBELI!`
-              : rushCooldown > 0
-                ? `PROMO RUSH HOUR (${rushCooldown}d)`
-                : 'PROMO RUSH HOUR (2X PEMBELI)'}
-          </button>
+          <div className="mx-auto flex w-full max-w-lg flex-col gap-1.5">
+            <button
+              onClick={triggerRushHour}
+              disabled={isRushActive || rushCooldownDaysLeft > 0}
+              className={`font-display pixel-btn flex w-full items-center justify-center gap-2 py-2 text-xs font-bold ${
+                isRushActive && activeRushMultiplier === 2
+                  ? 'bg-rose-500 text-white'
+                  : isRushActive || rushCooldownDaysLeft > 0
+                    ? 'bg-[#2a201b] text-slate-400'
+                    : 'bg-amber-400 text-slate-950'
+              }`}
+            >
+              <Flame className="h-4 w-4" />
+              {isRushActive && activeRushMultiplier === 2
+                ? `RUSH HOUR 2X TRAFIK AKTIF (${rushDaysLeft} hari)`
+                : isRushActive
+                  ? `Terkunci (Mega Rush ${rushDaysLeft} hari)`
+                  : rushCooldownDaysLeft > 0
+                    ? `Rush Hour 2x Trafik — Cooldown (${rushCooldownDaysLeft} hari)`
+                    : `Rush Hour 2x Trafik (${RUSH_FREE_DAYS} hari • CD ${RUSH_FREE_COOLDOWN_DAYS} hari)`}
+            </button>
+
+            <button
+              onClick={requestMegaRushConfirm}
+              disabled={isRushActive}
+              className={`font-display pixel-btn flex w-full items-center justify-center gap-1.5 py-1.5 text-[11px] font-bold ${
+                isRushActive && activeRushMultiplier === 4
+                  ? 'bg-purple-500 text-white'
+                  : isRushActive
+                    ? 'bg-[#2a201b] text-slate-400'
+                    : 'bg-cyan-400 text-slate-950'
+              }`}
+            >
+              <Gem className="h-3.5 w-3.5" />
+              {isRushActive && activeRushMultiplier === 4
+                ? `MEGA RUSH HOUR 4X TRAFIK AKTIF (${rushDaysLeft} hari)`
+                : isRushActive
+                  ? `Terkunci (Rush Hour Aktif ${rushDaysLeft} hari)`
+                  : `Mega Rush Hour 4x Trafik (${MEGA_RUSH_DAYS} hari) — ${MEGA_RUSH_COST_BEANS} BEANS`}
+            </button>
+          </div>
         </div>
       </main>
 
@@ -1509,6 +1874,127 @@ export function App() {
         currentUsername={username}
         onClose={() => setLeaderboardOpen(false)}
       />
+
+      {/* Unified BEANS Purchase Confirmation Modal */}
+      {beansConfirm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+          onClick={() => setBeansConfirm(null)}
+        >
+          <div
+            className="pixel-box animate-panel-in w-full max-w-sm bg-[#1a1412] p-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2 text-cyan-300">
+              <Gem className="h-5 w-5" />
+              <h2 className="font-display text-sm font-bold">{beansConfirm.title}</h2>
+            </div>
+            <p className="mt-2.5 text-xs leading-relaxed text-slate-300">
+              {beansConfirm.description}
+            </p>
+            <div className="pixel-panel mt-3 space-y-1.5 bg-[#140f0d] p-3 text-[11px]">
+              <div>
+                <span className="text-slate-400">Efek:</span>
+                <p className="mt-0.5 font-semibold text-emerald-300">{beansConfirm.effectText}</p>
+              </div>
+              <div className="flex justify-between border-t border-white/10 pt-1.5">
+                <span className="text-slate-400">Biaya</span>
+                <strong className="text-cyan-300">
+                  {beansConfirm.costBeans.toLocaleString()} BEANS
+                </strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Saldo Anda</span>
+                <strong
+                  className={
+                    save.beansBalance >= beansConfirm.costBeans
+                      ? 'text-emerald-300'
+                      : 'text-rose-400'
+                  }
+                >
+                  {save.beansBalance.toLocaleString()} BEANS
+                </strong>
+              </div>
+            </div>
+            <div className="mt-4 flex gap-2">
+              <button
+                onClick={() => setBeansConfirm(null)}
+                className="pixel-btn flex-1 bg-[#2a201b] py-2 text-xs font-bold text-slate-300"
+              >
+                Batal
+              </button>
+              {save.beansBalance >= beansConfirm.costBeans ? (
+                <button
+                  onClick={() => {
+                    beansConfirm.onConfirm();
+                    setBeansConfirm(null);
+                  }}
+                  className="pixel-btn flex-1 bg-cyan-400 py-2 text-xs font-bold text-slate-950"
+                >
+                  Beli ({beansConfirm.costBeans} BEANS)
+                </button>
+              ) : (
+                <button
+                  onClick={() => {
+                    setBeansConfirm(null);
+                    if (user) {
+                      setSaweriaModalOpen(true);
+                    } else {
+                      setAuthModalOpen(true);
+                    }
+                  }}
+                  className="pixel-btn flex-1 bg-amber-400 py-2 text-xs font-bold text-slate-950"
+                >
+                  {user ? 'Top-Up BEANS' : 'Login & Top-Up'}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Cloud vs Local Save Conflict Modal */}
+      {cloudConflict && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+          <div className="pixel-box animate-panel-in w-full max-w-md bg-[#1a1412] p-5">
+            <h2 className="font-display text-center text-sm font-bold text-amber-300">
+              ☁️ PILIH DATA PROGRES KEDAI
+            </h2>
+            <p className="mt-2 text-center text-xs text-slate-300">
+              Akun Anda sudah memiliki data di server, dan Anda juga bermain di browser ini. Pilih
+              progres yang ingin dipakai:
+            </p>
+            <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <button
+                onClick={() => resolveCloudConflict('cloud')}
+                className="pixel-panel bg-cyan-950/50 p-3 text-left hover:bg-cyan-900/50"
+              >
+                <p className="text-xs font-bold text-cyan-300">☁️ Data Cloud (DB)</p>
+                <p className="mt-1 text-[11px] text-slate-200">
+                  Hari {cloudConflict.cloud.day} • {cloudConflict.cloud.bcoinBalance.toLocaleString()} BC
+                </p>
+                <p className="text-[10px] text-slate-400">
+                  {cloudConflict.cloud.beansBalance.toLocaleString()} BEANS •{' '}
+                  {cloudConflict.cloud.totalCupsSold.toLocaleString()} gelas
+                </p>
+              </button>
+
+              <button
+                onClick={() => resolveCloudConflict('local')}
+                className="pixel-panel bg-amber-950/50 p-3 text-left hover:bg-amber-900/50"
+              >
+                <p className="text-xs font-bold text-amber-300">💻 Progres Lokal</p>
+                <p className="mt-1 text-[11px] text-slate-200">
+                  Hari {cloudConflict.local.day} • {cloudConflict.local.bcoinBalance.toLocaleString()} BC
+                </p>
+                <p className="text-[10px] text-slate-400">
+                  {cloudConflict.local.totalCupsSold.toLocaleString()} gelas (BEANS Cloud tetap aman)
+                </p>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Offline Welcome Back Modal */}
       {offlineReport && (

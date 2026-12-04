@@ -15,8 +15,9 @@ interface StandSceneProps {
   isSelling: boolean;
   progress: number;
   bubbles: SimEventBubble[];
-  cupsLeftEstimate: number;
   serveIntervalSec: number;
+  trafficMultiplier?: number;
+  buyInterestScore?: number;
   onServeCustomer: () => void;
   fullHeight?: boolean;
 }
@@ -45,7 +46,7 @@ interface Actor {
   hasCup: boolean;
 }
 
-const ACTOR_SLOTS = [0, 1, 2, 3, 4, 5];
+const ACTOR_SLOTS = Array.from({ length: 18 }, (_, i) => i);
 
 function getSidewalkBottom(locId: string, x: number): number {
   if (locId === 'bigstore') {
@@ -87,8 +88,9 @@ export function StandScene({
   isSelling,
   progress,
   bubbles,
-  cupsLeftEstimate,
   serveIntervalSec,
+  trafficMultiplier = 1,
+  buyInterestScore = 1,
   onServeCustomer,
   fullHeight = false,
 }: StandSceneProps) {
@@ -110,10 +112,10 @@ export function StandScene({
   const queueBaseX = parseFloat(loc.queueSpot.left);
   const queueBaseBottom = parseFloat(loc.queueSpot.bottom);
 
-  const queueStepX = loc.charScale === 'building' ? 7.1 : 10.5;
-  const queueStepY = loc.id === 'bigstore' ? 1.35 : 0.3;
+  const queueStepX = loc.charScale === 'building' ? 3.55 : 5.25;
+  const queueStepY = loc.id === 'bigstore' ? 0.68 : 0.15;
 
-  // Unified Actor Pool (6 characters: some pass by, some enter queue, buyers exit along sidewalk)
+  // Unified Actor Pool (up to 18 characters so 2x / 4x Rush Hour visibly crowds the sidewalk)
   const actorsRef = useRef<Actor[]>([
     { id: 0, charIndex: 0, state: 'queuing', x: queueBaseX, y: queueBaseBottom, dir: 'back', walkDir: 1, speed: 12, queueSlot: 0, hasCup: false },
     { id: 1, charIndex: 2, state: 'queuing', x: queueBaseX + queueStepX, y: queueBaseBottom + queueStepY, dir: 'left', walkDir: 1, speed: 12, queueSlot: 1, hasCup: false },
@@ -121,6 +123,18 @@ export function StandScene({
     { id: 3, charIndex: 1, state: 'passby', x: 8, y: getSidewalkBottom(loc.id, 8), dir: 'right', walkDir: 1, speed: 10.5, queueSlot: -1, hasCup: false },
     { id: 4, charIndex: 4, state: 'passby', x: 82, y: getSidewalkBottom(loc.id, 82), dir: 'left', walkDir: -1, speed: 9.5, queueSlot: -1, hasCup: false },
     { id: 5, charIndex: 6, state: 'passby', x: 45, y: getSidewalkBottom(loc.id, 45), dir: 'right', walkDir: 1, speed: 11, queueSlot: -1, hasCup: false },
+    { id: 6, charIndex: 3, state: 'passby', x: -6, y: getSidewalkBottom(loc.id, 0), dir: 'right', walkDir: 1, speed: 13, queueSlot: -1, hasCup: false },
+    { id: 7, charIndex: 7, state: 'passby', x: 106, y: getSidewalkBottom(loc.id, 100), dir: 'left', walkDir: -1, speed: 11, queueSlot: -1, hasCup: false },
+    { id: 8, charIndex: 1, state: 'passby', x: -4, y: getSidewalkBottom(loc.id, 0), dir: 'right', walkDir: 1, speed: 14, queueSlot: -1, hasCup: false },
+    { id: 9, charIndex: 4, state: 'passby', x: 104, y: getSidewalkBottom(loc.id, 100), dir: 'left', walkDir: -1, speed: 12, queueSlot: -1, hasCup: false },
+    { id: 10, charIndex: 0, state: 'passby', x: -8, y: getSidewalkBottom(loc.id, 0), dir: 'right', walkDir: 1, speed: 15, queueSlot: -1, hasCup: false },
+    { id: 11, charIndex: 2, state: 'passby', x: 108, y: getSidewalkBottom(loc.id, 100), dir: 'left', walkDir: -1, speed: 13, queueSlot: -1, hasCup: false },
+    { id: 12, charIndex: 5, state: 'passby', x: -5, y: getSidewalkBottom(loc.id, 0), dir: 'right', walkDir: 1, speed: 14, queueSlot: -1, hasCup: false },
+    { id: 13, charIndex: 7, state: 'passby', x: 105, y: getSidewalkBottom(loc.id, 100), dir: 'left', walkDir: -1, speed: 12, queueSlot: -1, hasCup: false },
+    { id: 14, charIndex: 3, state: 'passby', x: -9, y: getSidewalkBottom(loc.id, 0), dir: 'right', walkDir: 1, speed: 15, queueSlot: -1, hasCup: false },
+    { id: 15, charIndex: 6, state: 'passby', x: 109, y: getSidewalkBottom(loc.id, 100), dir: 'left', walkDir: -1, speed: 13, queueSlot: -1, hasCup: false },
+    { id: 16, charIndex: 2, state: 'passby', x: -7, y: getSidewalkBottom(loc.id, 0), dir: 'right', walkDir: 1, speed: 14, queueSlot: -1, hasCup: false },
+    { id: 17, charIndex: 4, state: 'passby', x: 107, y: getSidewalkBottom(loc.id, 100), dir: 'left', walkDir: -1, speed: 15, queueSlot: -1, hasCup: false },
   ]);
 
   const actorDomRefs = useRef<(HTMLDivElement | null)[]>([]);
@@ -128,13 +142,18 @@ export function StandScene({
   const cupDomRefs = useRef<(HTMLSpanElement | null)[]>([]);
   const lastBubbleIdRef = useRef<number>(0);
   const serveAccRef = useRef<number>(0);
+  const lastTapAtRef = useRef<number>(0);
   const onServeRef = useRef(onServeCustomer);
   const serveIntervalRef = useRef(serveIntervalSec);
+  const trafficRef = useRef(trafficMultiplier);
+  const interestRef = useRef(buyInterestScore);
 
   useEffect(() => {
     onServeRef.current = onServeCustomer;
     serveIntervalRef.current = serveIntervalSec;
-  }, [onServeCustomer, serveIntervalSec]);
+    trafficRef.current = trafficMultiplier;
+    interestRef.current = buyInterestScore;
+  }, [onServeCustomer, serveIntervalSec, trafficMultiplier, buyInterestScore]);
 
   // When a sale/rejection happens, front buyer exits along sidewalk (random left/right) & queue advances
   useEffect(() => {
@@ -155,24 +174,6 @@ export function StandScene({
 
       // Compact remaining queue: queuing actors always come before entering actors!
       normalizeQueueSlots(actors, queueBaseX);
-    }
-
-    // Only assign the NEAREST passby pedestrian close to the queue tail (never someone far away)
-    const activeInQueue = actors.filter(
-      (a) => a.state === 'queuing' || a.state === 'entering'
-    ).length;
-    if (activeInQueue < 3) {
-      const tailSlot = getNextTailSlot(actors);
-      const tailX = queueBaseX + tailSlot * queueStepX;
-      const nearby = actors
-        .filter((a) => a.state === 'passby' && Math.abs(a.x - tailX) <= 22)
-        .sort((a, b) => Math.abs(a.x - tailX) - Math.abs(b.x - tailX));
-      if (nearby[0]) {
-        nearby[0].state = 'entering';
-        nearby[0].queueSlot = tailSlot;
-        nearby[0].speed = 16;
-        nearby[0].hasCup = false;
-      }
     }
   }, [latestBubble, queueBaseX, queueStepX]);
 
@@ -205,6 +206,13 @@ export function StandScene({
         serveAccRef.current = 0;
       }
 
+      const activeWalkerCap = Math.max(
+        3,
+        Math.min(actors.length, Math.round(5 * Math.min(3.6, trafficRef.current)))
+      );
+      const rushSpeedMult =
+        trafficRef.current >= 3 ? 1.45 : trafficRef.current >= 1.8 ? 1.25 : 1;
+
       for (let i = 0; i < actors.length; i++) {
         const a = actors[i];
 
@@ -213,7 +221,7 @@ export function StandScene({
           const targetY = qY + a.queueSlot * queueStepY;
           const dx = targetX - a.x;
           const dy = targetY - a.y;
-          const stepDist = 42 * dt;
+          const stepDist = 65 * rushSpeedMult * dt;
           if (Math.abs(dx) > 0.6 || Math.abs(dy) > 0.6) {
             a.x += Math.abs(dx) <= stepDist ? dx : Math.sign(dx) * stepDist;
             a.y += Math.abs(dy) <= stepDist ? dy : Math.sign(dy) * stepDist;
@@ -224,29 +232,28 @@ export function StandScene({
             a.dir = a.queueSlot === 0 ? 'back' : 'left';
           }
         } else if (a.state === 'entering') {
-          const standingCount = actors.filter((act) => act.state === 'queuing').length;
-          // Always walk toward the exact next open standing slot (0 first, then 1, then 2)
-          const targetX = qX + standingCount * queueStepX;
+          normalizeQueueSlots(actors, qX);
+          const targetX = qX + a.queueSlot * queueStepX;
           const sidewalkY = getSidewalkBottom(loc.id, a.x);
           const dx = targetX - a.x;
 
-          if (Math.abs(dx) > 2.0) {
-            // Walk along sidewalk toward the first open slot
+          if (Math.abs(dx) > 1.5) {
+            // Walk along sidewalk toward its assigned queue slot
             const stepDir: -1 | 1 = dx > 0 ? 1 : -1;
             a.walkDir = stepDir;
             a.dir = stepDir === 1 ? 'right' : 'left';
-            a.x += stepDir * Math.max(20, a.speed) * dt;
-            a.y += (sidewalkY - a.y) * Math.min(1, dt * 8);
+            a.x += stepDir * Math.max(22, a.speed) * rushSpeedMult * dt;
+            a.y += (sidewalkY - a.y) * Math.min(1, dt * 10);
           } else {
-            // Arrived at the exact open slot!
+            // Arrived at its assigned slot!
             a.state = 'queuing';
-            a.queueSlot = standingCount;
-            normalizeQueueSlots(actors, qX);
+            a.x = targetX;
+            a.y = qY + a.queueSlot * queueStepY;
             a.dir = a.queueSlot === 0 ? 'back' : 'left';
           }
         } else if (a.state === 'leaving') {
           // Step from shop doorway down onto sidewalk, then walk off-screen left or right
-          a.x += a.walkDir * a.speed * dt;
+          a.x += a.walkDir * a.speed * rushSpeedMult * dt;
           const sidewalkY = getSidewalkBottom(loc.id, Math.max(0, Math.min(100, a.x)));
           a.y += (sidewalkY - a.y) * Math.min(1, dt * 5);
           a.dir = a.walkDir === 1 ? 'right' : 'left';
@@ -265,19 +272,31 @@ export function StandScene({
           }
         } else {
           // 'passby' along sidewalk — if passing near queue tail and queue < 3, may turn in
-          a.x += a.walkDir * a.speed * dt;
+          if (i >= activeWalkerCap && (a.x < -12 || a.x > 112)) {
+            const elHidden = actorDomRefs.current[i];
+            if (elHidden) elHidden.style.display = 'none';
+            continue;
+          }
+          const elShown = actorDomRefs.current[i];
+          if (elShown) elShown.style.display = 'block';
+
+          a.x += a.walkDir * a.speed * rushSpeedMult * dt;
           a.y = getSidewalkBottom(loc.id, Math.max(0, Math.min(100, a.x)));
           a.dir = a.walkDir === 1 ? 'right' : 'left';
 
           const activeCount = actors.filter(
             (act) => act.state === 'queuing' || act.state === 'entering'
           ).length;
-          if (isSelling && activeCount < 3) {
+          if (isSelling && activeCount < 10) {
             const tailSlot = getNextTailSlot(actors);
             const tailX = qX + tailSlot * queueStepX;
-            const turnRadius = activeCount < 2 ? 22 : 14;
-            const turnChance = activeCount < 2 ? 0.25 : 0.1;
-            if (Math.abs(a.x - tailX) <= turnRadius && Math.random() < turnChance) {
+            const turnRadius = 18;
+            const softCap = Math.min(10, Math.max(1, Math.round(2.4 * interestRef.current)));
+            const joinRatePerSec =
+              activeCount < softCap
+                ? Math.min(1.6, 0.42 * interestRef.current)
+                : 0.06 * interestRef.current;
+            if (Math.abs(a.x - tailX) <= turnRadius && Math.random() < joinRatePerSec * dt) {
               a.state = 'entering';
               a.queueSlot = tailSlot;
               a.speed = 18;
@@ -304,7 +323,7 @@ export function StandScene({
           el.style.left = `${a.x.toFixed(2)}%`;
           el.style.bottom = `${a.y.toFixed(2)}%`;
           el.style.zIndex =
-            a.state === 'queuing' ? String(15 - Math.min(4, a.queueSlot)) : '10';
+            a.state === 'queuing' ? String(19 - Math.min(9, a.queueSlot)) : '10';
         }
         if (sp) {
           sp.style.backgroundImage = `url(./sprites/char${a.charIndex + 1}.png)`;
@@ -319,9 +338,41 @@ export function StandScene({
     return () => window.clearInterval(interval);
   }, [loc.id, loc.queueSpot.left, loc.queueSpot.bottom, queueStepX, queueStepY, isSelling]);
 
+  const handleSceneTap = () => {
+    if (!isSelling) return;
+    const now = performance.now();
+    if (now - lastTapAtRef.current < 200) return;
+    lastTapAtRef.current = now;
+
+    // Percepat proses seduh di kasir saat layar di-tap (ala Tahu Bulat)
+    serveAccRef.current += 0.45;
+
+    // Panggil 1 pejalan kaki terdekat masuk antrean jika slot antrean masih < 10
+    const actors = actorsRef.current;
+    const activeInQueue = actors.filter(
+      (a) => a.state === 'queuing' || a.state === 'entering'
+    ).length;
+    if (activeInQueue < 10) {
+      const tailSlot = getNextTailSlot(actors);
+      const tailX = queueBaseX + tailSlot * queueStepX;
+      const nearby = actors
+        .filter((a) => a.state === 'passby' && a.x >= 0 && a.x <= 100)
+        .sort((a, b) => Math.abs(a.x - tailX) - Math.abs(b.x - tailX));
+      if (nearby[0]) {
+        nearby[0].state = 'entering';
+        nearby[0].queueSlot = tailSlot;
+        nearby[0].speed = 24;
+        nearby[0].hasCup = false;
+        normalizeQueueSlots(actors, queueBaseX);
+      }
+    }
+  };
+
   return (
     <div
-      className={`relative mx-auto aspect-video w-full overflow-hidden bg-[#140f0d] ${fullHeight ? 'max-h-full' : 'max-h-[48dvh]'
+      onClick={handleSceneTap}
+      title="Tap kedai untuk panggil pembeli & percepat seduhan!"
+      className={`relative mx-auto aspect-video w-full cursor-pointer select-none overflow-hidden bg-[#140f0d] ${fullHeight ? 'max-h-full' : 'max-h-[48dvh]'
         }`}
     >
       {/* Main Cleaned Venue Background (locked 16:9, zero cropping) */}
@@ -507,7 +558,7 @@ export function StandScene({
       {isSelling && (
         <div className="pointer-events-none absolute bottom-2 right-2 z-20 flex flex-col items-end gap-1">
           <div className="pixel-box bg-[#1a1412]/90 px-2 py-0.5 text-[9px] font-bold text-amber-200">
-            HARI {Math.round(progress)}% • STOK ~{cupsLeftEstimate}
+            HARI {Math.round(progress)}%
           </div>
           <div className="pixel-box h-2 w-28 overflow-hidden bg-[#1a1412]">
             <div

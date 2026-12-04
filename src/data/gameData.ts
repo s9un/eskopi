@@ -8,6 +8,7 @@ export interface WeatherInfo {
   tempC: number;
   coldDemand: number;
   hotDemand: number;
+  trafficMultiplier: number;
 }
 
 export interface LocationInfo {
@@ -16,6 +17,9 @@ export interface LocationInfo {
   name: string;
   emoji: string;
   rent: number;
+  unlockCost: number;
+  reqRep: number;
+  reqCups: number;
   baseCustomers: number;
   idealPrice: number;
   rainResistant: boolean;
@@ -63,6 +67,7 @@ export const WEATHERS: Record<WeatherId, WeatherInfo> = {
     tempC: 21,
     coldDemand: 0.55,
     hotDemand: 1.45,
+    trafficMultiplier: 0.65,
   },
   cloudy: {
     id: 'cloudy',
@@ -71,6 +76,7 @@ export const WEATHERS: Record<WeatherId, WeatherInfo> = {
     tempC: 25,
     coldDemand: 0.95,
     hotDemand: 1.2,
+    trafficMultiplier: 1.0,
   },
   sunny: {
     id: 'sunny',
@@ -79,6 +85,7 @@ export const WEATHERS: Record<WeatherId, WeatherInfo> = {
     tempC: 29,
     coldDemand: 1.2,
     hotDemand: 0.9,
+    trafficMultiplier: 1.1,
   },
   'sunny-hot': {
     id: 'sunny-hot',
@@ -87,35 +94,24 @@ export const WEATHERS: Record<WeatherId, WeatherInfo> = {
     tempC: 35,
     coldDemand: 1.45,
     hotDemand: 0.55,
+    trafficMultiplier: 0.9,
   },
 };
 
 export const LOCATIONS: LocationInfo[] = [
   {
-    id: 'smallstore',
+    id: 'residential',
     level: 1,
-    name: 'Kedai Ruko',
-    emoji: '🏪',
+    name: 'Komplek Warga',
+    emoji: '🏡',
     rent: 0,
+    unlockCost: 0,
+    reqRep: 0,
+    reqCups: 0,
     baseCustomers: 22,
     idealPrice: 9,
     rainResistant: false,
-    description: 'Lv.1 (Gratis) — Kedai ruko pinggir jalan ramai pengendara & pejalan kaki.',
-    baristaSpot: { left: '46%', top: '60%' },
-    baristaSprite: { left: '45.5%', top: '64.5%', heightClass: 'h-[16%]' },
-    queueSpot: { left: '58%', bottom: '12%' },
-    charScale: 'building',
-  },
-  {
-    id: 'residential',
-    level: 2,
-    name: 'Komplek Warga',
-    emoji: '🏡',
-    rent: 20,
-    baseCustomers: 32,
-    idealPrice: 11,
-    rainResistant: false,
-    description: 'Lv.2 — Gerobak kopi di kawasan perumahan warga yang santai.',
+    description: 'Lv.1 (Gratis) — Gerobak kopi di kawasan perumahan warga yang santai.',
     baristaSpot: { left: '51%', top: '57%' },
     baristaSprite: { left: '49.8%', top: '61.5%', heightClass: 'h-[28.5%]' },
     queueSpot: { left: '60%', bottom: '6%' },
@@ -123,14 +119,17 @@ export const LOCATIONS: LocationInfo[] = [
   },
   {
     id: 'park',
-    level: 3,
+    level: 2,
     name: 'Taman Kota',
     emoji: '🌳',
-    rent: 45,
-    baseCustomers: 44,
-    idealPrice: 13,
+    rent: 40,
+    unlockCost: 600,
+    reqRep: 35,
+    reqCups: 250,
+    baseCustomers: 32,
+    idealPrice: 11,
     rainResistant: false,
-    description: 'Lv.3 — Pengunjung taman butuh kesegaran Es Kopi & kopi hangat.',
+    description: 'Lv.2 — Pengunjung taman butuh kesegaran Es Kopi & kopi hangat.',
     baristaSpot: { left: '51%', top: '57%' },
     baristaSprite: { left: '49.8%', top: '61.5%', heightClass: 'h-[28.5%]' },
     queueSpot: { left: '60%', bottom: '6%' },
@@ -138,14 +137,17 @@ export const LOCATIONS: LocationInfo[] = [
   },
   {
     id: 'office',
-    level: 4,
+    level: 3,
     name: 'Kawasan Kantor',
     emoji: '🏢',
-    rent: 80,
-    baseCustomers: 56,
-    idealPrice: 16,
+    rent: 110,
+    unlockCost: 3500,
+    reqRep: 50,
+    reqCups: 1500,
+    baseCustomers: 44,
+    idealPrice: 13,
     rainResistant: false,
-    description: 'Lv.4 — Pekerja kantoran rela bayar lebih untuk asupan kafein.',
+    description: 'Lv.3 — Pekerja kantoran rela bayar lebih untuk asupan kafein.',
     baristaSpot: { left: '51%', top: '57%' },
     baristaSprite: { left: '49.8%', top: '61.5%', heightClass: 'h-[28.5%]' },
     queueSpot: { left: '60%', bottom: '6%' },
@@ -153,28 +155,52 @@ export const LOCATIONS: LocationInfo[] = [
   },
   {
     id: 'mall',
-    level: 5,
+    level: 4,
     name: 'Area Mall',
     emoji: '🏬',
-    rent: 120,
-    baseCustomers: 68,
-    idealPrice: 19,
+    rent: 260,
+    unlockCost: 15000,
+    reqRep: 65,
+    reqCups: 6000,
+    baseCustomers: 56,
+    idealPrice: 16,
     rainResistant: true,
-    description: 'Lv.5 (Indoor) — Tetap ramai pembeli meski di luar hujan deras.',
+    description: 'Lv.4 (Indoor) — Tetap ramai pembeli meski di luar hujan deras.',
     baristaSpot: { left: '51%', top: '57%' },
     baristaSprite: { left: '49.8%', top: '61.5%', heightClass: 'h-[28.5%]' },
     queueSpot: { left: '60%', bottom: '6%' },
     charScale: 'booth',
   },
   {
+    id: 'smallstore',
+    level: 5,
+    name: 'Kedai Ruko',
+    emoji: '🏪',
+    rent: 600,
+    unlockCost: 60000,
+    reqRep: 78,
+    reqCups: 20000,
+    baseCustomers: 68,
+    idealPrice: 19,
+    rainResistant: false,
+    description: 'Lv.5 — Kedai ruko pinggir jalan ramai pengendara & pejalan kaki.',
+    baristaSpot: { left: '46%', top: '60%' },
+    baristaSprite: { left: '45.5%', top: '64.5%', heightClass: 'h-[16%]' },
+    queueSpot: { left: '58%', bottom: '12%' },
+    charScale: 'building',
+  },
+  {
     id: 'bigstore',
     level: 6,
     name: 'Kedai Utama',
     emoji: '🏪',
-    rent: 180,
+    rent: 1400,
+    unlockCost: 220000,
+    reqRep: 88,
+    reqCups: 50000,
     baseCustomers: 85,
     idealPrice: 22,
-    rainResistant: true,
+    rainResistant: false,
     description: 'Lv.6 (Grand Shop) — Flagship store 2 lantai dengan layanan takeaway.',
     baristaSpot: { left: '54%', top: '63%' },
     baristaSprite: { left: '53.5%', top: '67.8%', heightClass: 'h-[18%]' },
@@ -183,36 +209,42 @@ export const LOCATIONS: LocationInfo[] = [
   },
 ];
 
+export const MAX_UPGRADE_LEVEL = 10;
+
 export const UPGRADES: UpgradeInfo[] = [
   {
     id: 'espresso',
     name: 'Mesin Espresso Pro',
     emoji: '☕',
     cost: 120,
-    description: 'Seduhan 40% lebih cepat & pelanggan tidak kabur dari antrean.',
+    description: '+12% kecepatan seduh per level (Lv.1–10) & anti antrean kabur.',
   },
   {
     id: 'promo',
-    name: 'Papan Neon Coffee',
+    name: 'Papan Neon & Toa Promo',
     emoji: '📣',
     cost: 150,
-    description: 'Menarik +30% lebih banyak pelanggan setiap menit.',
+    description: '+10% daya tarik & trafik pembeli per level (Lv.1–10).',
   },
   {
     id: 'cooler',
     name: 'Kulkas & Supplier',
     emoji: '❄️',
     cost: 180,
-    description: 'Diskon 25% semua harga beli bahan baku (auto-restock lebih hemat).',
+    description: 'Diskon 4% biaya bahan (HPP) per level (maks -40% di Lv.10).',
   },
   {
     id: 'canopy',
-    name: 'Booth Kafe Kayu',
+    name: 'Booth & Dekorasi Kafe',
     emoji: '⛺',
     cost: 260,
-    description: 'Daya beli pelanggan +15% & batas offline naik jadi 12 jam.',
+    description: '+5% daya beli pelanggan & +0,5 jam batas offline per level (Lv.1–10).',
   },
 ];
+
+export function getUpgradeCost(upg: UpgradeInfo, currentLevel: number): number {
+  return Math.round(upg.cost * Math.pow(1.65, currentLevel));
+}
 
 export interface BranchInfo {
   id: string;
@@ -227,44 +259,44 @@ export const MAX_BRANCH_LEVEL = 10;
 
 export const BRANCHES: BranchInfo[] = [
   {
-    id: 'smallstore',
-    name: 'Cabang Kedai Ruko',
-    emoji: '🏪',
-    baseCost: 800,
-    incomePerMinPerLevel: 30,
-    description: 'Kios ruko otomatis di jalur ramai pengendara.',
-  },
-  {
     id: 'residential',
     name: 'Cabang Komplek',
     emoji: '🏡',
-    baseCost: 2000,
-    incomePerMinPerLevel: 70,
+    baseCost: 800,
+    incomePerMinPerLevel: 30,
     description: 'Gerobak kopi favorit warga perumahan.',
   },
   {
     id: 'park',
     name: 'Cabang Taman Kota',
     emoji: '🌳',
-    baseCost: 4800,
-    incomePerMinPerLevel: 160,
+    baseCost: 2000,
+    incomePerMinPerLevel: 70,
     description: 'Booth es kopi segar di tengah taman kota.',
   },
   {
     id: 'office',
     name: 'Cabang Kantor',
     emoji: '🏢',
-    baseCost: 11000,
-    incomePerMinPerLevel: 350,
+    baseCost: 4800,
+    incomePerMinPerLevel: 160,
     description: 'Gerai kopi cepat saji untuk pekerja kantoran.',
   },
   {
     id: 'mall',
     name: 'Cabang Mall',
     emoji: '🏬',
+    baseCost: 11000,
+    incomePerMinPerLevel: 350,
+    description: 'Island booth modern di tengah pusat perbelanjaan.',
+  },
+  {
+    id: 'smallstore',
+    name: 'Cabang Kedai Ruko',
+    emoji: '🏪',
     baseCost: 24000,
     incomePerMinPerLevel: 780,
-    description: 'Island booth modern di tengah pusat perbelanjaan.',
+    description: 'Kios ruko otomatis di jalur ramai pengendara.',
   },
   {
     id: 'bigstore',
@@ -346,23 +378,23 @@ export const CAREER_TIERS: CareerTier[] = [
     tier: 5,
     title: 'Taipan Kafe',
     emoji: '💎',
-    reqBeans: 200000,
-    reqCups: 10000,
+    reqBeans: 350000,
+    reqCups: 25000,
     reqUpgrades: 4,
     reqBranches: 4,
     reqRep: 85,
-    rewardBeans: 15000,
+    rewardBeans: 20000,
   },
   {
     tier: 6,
     title: 'Legenda Es Kopi',
     emoji: '👑',
-    reqBeans: 1000000,
-    reqCups: 30000,
+    reqBeans: 2500000,
+    reqCups: 80000,
     reqUpgrades: 4,
     reqBranches: 6,
     reqRep: 90,
-    rewardBeans: 50000,
+    rewardBeans: 75000,
     isEndGame: true,
   },
 ];
@@ -400,12 +432,21 @@ export const DAILY_NEWS_POOL: DailyNews[] = [
   },
 ];
 
-export function rollWeather(): WeatherInfo {
-  const r = Math.random();
-  if (r < 0.25) return WEATHERS.rainy;
-  if (r < 0.5) return WEATHERS.cloudy;
-  if (r < 0.78) return WEATHERS.sunny;
-  return WEATHERS['sunny-hot'];
+export function rollWeather(prevWeatherId?: WeatherId): WeatherInfo {
+  const weights: Array<{ id: WeatherId; weight: number }> = [
+    { id: 'sunny', weight: 32 },
+    { id: 'sunny-hot', weight: 25 },
+    { id: 'cloudy', weight: 23 },
+    { id: 'rainy', weight: 20 },
+  ];
+  const pool = prevWeatherId ? weights.filter((w) => w.id !== prevWeatherId) : weights;
+  const total = pool.reduce((sum, w) => sum + w.weight, 0);
+  let r = Math.random() * total;
+  for (const item of pool) {
+    if (r < item.weight) return WEATHERS[item.id];
+    r -= item.weight;
+  }
+  return WEATHERS[pool[0].id];
 }
 
 export function rollDailyNews(): DailyNews {
