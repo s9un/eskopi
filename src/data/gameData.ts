@@ -243,7 +243,7 @@ export const UPGRADES: UpgradeInfo[] = [
 ];
 
 export function getUpgradeCost(upg: UpgradeInfo, currentLevel: number): number {
-  return Math.round(upg.cost * Math.pow(1.65, currentLevel));
+  return Math.round(upg.cost * Math.pow(1.9, currentLevel));
 }
 
 export interface BranchInfo {
@@ -262,54 +262,54 @@ export const BRANCHES: BranchInfo[] = [
     id: 'residential',
     name: 'Cabang Komplek',
     emoji: '🏡',
-    baseCost: 800,
-    incomePerMinPerLevel: 30,
+    baseCost: 1500,
+    incomePerMinPerLevel: 15,
     description: 'Gerobak kopi favorit warga perumahan.',
   },
   {
     id: 'park',
     name: 'Cabang Taman Kota',
     emoji: '🌳',
-    baseCost: 2000,
-    incomePerMinPerLevel: 70,
+    baseCost: 5000,
+    incomePerMinPerLevel: 40,
     description: 'Booth es kopi segar di tengah taman kota.',
   },
   {
     id: 'office',
     name: 'Cabang Kantor',
     emoji: '🏢',
-    baseCost: 4800,
-    incomePerMinPerLevel: 160,
+    baseCost: 18000,
+    incomePerMinPerLevel: 110,
     description: 'Gerai kopi cepat saji untuk pekerja kantoran.',
   },
   {
     id: 'mall',
     name: 'Cabang Mall',
     emoji: '🏬',
-    baseCost: 11000,
-    incomePerMinPerLevel: 350,
+    baseCost: 60000,
+    incomePerMinPerLevel: 300,
     description: 'Island booth modern di tengah pusat perbelanjaan.',
   },
   {
     id: 'smallstore',
     name: 'Cabang Kedai Ruko',
     emoji: '🏪',
-    baseCost: 24000,
-    incomePerMinPerLevel: 780,
+    baseCost: 200000,
+    incomePerMinPerLevel: 800,
     description: 'Kios ruko otomatis di jalur ramai pengendara.',
   },
   {
     id: 'bigstore',
     name: 'Cabang Kedai Utama',
     emoji: '🏪',
-    baseCost: 55000,
-    incomePerMinPerLevel: 1800,
+    baseCost: 650000,
+    incomePerMinPerLevel: 2200,
     description: 'Flagship store 2 lantai berkapasitas besar.',
   },
 ];
 
 export function getBranchCost(branch: BranchInfo, currentLevel: number): number {
-  return Math.round(branch.baseCost * Math.pow(1.45, currentLevel));
+  return Math.round(branch.baseCost * Math.pow(1.6, currentLevel));
 }
 
 export function getTotalBranchIncomePerMin(branches: Record<string, number>): number {

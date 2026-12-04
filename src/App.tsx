@@ -396,9 +396,13 @@ export function App() {
 
     const loc = LOCATIONS.find((l) => l.id === loaded.locationId) ?? LOCATIONS[0];
     const mult = 1 + (loaded.prestigeLevel ?? 0) * 0.5;
+    const coolerLvl = getUpgradeLevel(loaded, 'cooler');
+    const hpp = getRecipeCostPerCup(loaded.recipe, coolerLvl);
+    const fairPrice = Math.min(loaded.pricePerCup, Math.round(loc.idealPrice * 1.15));
+    const netPerCup = Math.max(1, Math.round(fairPrice * mult) - hpp);
     const branchPerMin = getTotalBranchIncomePerMin(loaded.branches ?? {}) * mult;
-    const shopPerMin = Math.max(8, Math.round(loc.baseCustomers * 0.35 * loaded.pricePerCup * mult));
-    const bcoinEarned = Math.floor(((branchPerMin + shopPerMin) / 60) * elapsed * 0.6);
+    const shopPerMin = Math.max(4, Math.round(loc.baseCustomers * 0.35 * netPerCup));
+    const bcoinEarned = Math.floor(((branchPerMin + shopPerMin) / 60) * elapsed * 0.45);
 
     if (bcoinEarned > 0) {
       setOfflineReport({ seconds: elapsed, bcoinEarned });
@@ -840,8 +844,10 @@ export function App() {
     );
   };
 
+  const getTierReqBeans = (t: CareerTier) => t.reqBeans * (1 + save.prestigeLevel);
+
   const isTierMet = (t: CareerTier) =>
-    save.bcoinBalance >= t.reqBeans &&
+    save.bcoinBalance >= getTierReqBeans(t) &&
     save.totalCupsSold >= t.reqCups &&
     save.upgrades.length >= t.reqUpgrades &&
     ownedBranchCount >= t.reqBranches &&
@@ -1641,7 +1647,7 @@ export function App() {
                             {t.emoji} Tier {t.tier}: {t.title}
                           </p>
                           <p className="mt-0.5 text-[10px] text-slate-300">
-                            {t.reqBeans.toLocaleString()} BC • {t.reqCups.toLocaleString()} gelas •{' '}
+                            {getTierReqBeans(t).toLocaleString()} BC • {t.reqCups.toLocaleString()} gelas •{' '}
                             {t.reqUpgrades} upg • {t.reqBranches} cabang • Rep {t.reqRep}%
                           </p>
                         </div>
