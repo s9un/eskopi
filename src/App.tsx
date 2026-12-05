@@ -58,7 +58,15 @@ const MIN_OFFLINE_POPUP_SEC = 300; // minimal 5 menit offline agar refresh cepat
 const RUSH_FREE_DAYS = 1;
 const RUSH_FREE_COOLDOWN_DAYS = 3;
 const MEGA_RUSH_DAYS = 3;
-const BEANS_TO_BCOIN_RATE = 10; // Rp 1.000 = 100 BEANS = 1.000 BCoin
+const BEANS_TO_BCOIN_BASE_RATE = 10; // Skala dasar: dikalikan level lokasi & prestige
+const LOCATION_CONVERT_SCALE: Record<string, number> = {
+  residential: 1,
+  park: 3,
+  office: 8,
+  mall: 20,
+  smallstore: 50,
+  bigstore: 120,
+};
 const INCOME_BOOST_DURATION_SEC = 300; // 5 menit
 const INCOME_BOOST_COST_BEANS = 25;
 const MEGA_RUSH_COST_BEANS = 10;
@@ -482,8 +490,8 @@ export function App() {
   // Sync cloud save to `eskopi.saves`
   // `includeBeans` hanya `true` saat transaksi BEANS / init akun agar top-up Saweria tidak tertimpa auto-sync 60d
   const persistCloudSave = useCallback(
-    async (next: SaveState, loggedUser: User | null, includeBeans = false) => {
-      if (!supabaseEskopi || !loggedUser) return;
+    async (next: SaveState, loggedUser: User | null, includeBeans = false): Promise<boolean> => {
+      if (!supabaseEskopi || !loggedUser) return false;
       hasPendingCloudSaveRef.current = true;
       const payload = {
         day: next.day,
@@ -525,7 +533,10 @@ export function App() {
 
       if (!error) {
         hasPendingCloudSaveRef.current = false;
+        return true;
       }
+      console.error('persistCloudSave failed:', error);
+      return false;
     },
     []
   );
@@ -569,6 +580,7 @@ export function App() {
     const branchPerMin = getTotalBranchIncomePerMin(loaded.branches ?? {}) * mult;
     const shopPerMin = Math.max(4, Math.round(loc.baseCustomers * 0.35 * netPerCup));
     const bcoinEarned = Math.floor(((branchPerMin + shopPerMin) / 60) * elapsed * 0.45);
+    const offlineCups = Math.floor(((loc.baseCustomers * 0.35) / 60) * elapsed * 0.45);
 
     if (bcoinEarned > 0) {
       setOfflineReport({ seconds: elapsed, bcoinEarned });
@@ -578,6 +590,7 @@ export function App() {
       ...loaded,
       bcoinBalance: loaded.bcoinBalance + bcoinEarned,
       totalProfit: loaded.totalProfit + bcoinEarned,
+      totalCupsSold: loaded.totalCupsSold + offlineCups,
       lastActiveAt: new Date().toISOString(),
     };
   }, []);
@@ -694,11 +707,11 @@ export function App() {
         }
         const withOffline = applyOfflineProgress(baseState);
         setSave(withOffline);
-        persistCloudSave(withOffline, loggedUser, true);
+        persistCloudSave(withOffline, loggedUser, false);
       } else {
-        // User baru daftar: langsung simpan progres guest yang sedang dimainkan ke DB
+        // User baru daftar: buat baris cloud awal dan sinkronkan dengan hasil sanitasi server
         const initialCloud: SaveState = {
-          ...saveRef.current,
+          ...DEFAULT_SAVE,
           lastActiveAt: new Date().toISOString(),
         };
         try {
@@ -762,7 +775,7 @@ export function App() {
       promoBoost *
       espressoSpeed *
       rushBuyFactor;
-    const minInterval = activeRushMultiplier === 4 ? 0.55 : 0.85;
+    const minInterval = activeRushMultiplier === 4 ? 0.38 : 0.55;
     return Math.max(minInterval, Math.min(3.5, 2.5 / Math.max(0.4, demandScore)));
   }, [
     activeLocation.baseCustomers,
@@ -1058,25 +1071,59 @@ export function App() {
     );
   };
 
-  const getTierReqBeans = (t: CareerTier) => t.reqBeans * (1 + save.prestigeLevel);
+  const getTierReqBeans = (t: CareerTier) =>
+    Math.round(t.reqBeans * (1 + save.prestigeLevel * 0.35));
+  const getTierReqCups = (t: CareerTier) =>
+    t.tier === 6 ? t.reqCups * (1 + save.prestigeLevel) : t.reqCups;
+  const getTierRewardBeans = (t: CareerTier) => Math.round(t.rewardBeans * prestigeMultiplier);
 
   const isTierMet = (t: CareerTier) =>
     save.bcoinBalance >= getTierReqBeans(t) &&
-    save.totalCupsSold >= t.reqCups &&
+    save.totalCupsSold >= getTierReqCups(t) &&
     save.upgrades.length >= t.reqUpgrades &&
     ownedBranchCount >= t.reqBranches &&
     save.reputation >= t.reqRep;
 
-  const claimTier = (t: CareerTier) => {
+  const claimTier = async (t: CareerTier) => {
     if (save.claimedTiers.includes(t.tier) || !isTierMet(t)) return;
+
+    if (user && supabaseEskopi) {
+      const synced = await persistCloudSave(save, user);
+      if (!synced) {
+        setStatusMsg('Gagal menyinkronkan progres ke server. Coba lagi.');
+        return;
+      }
+      const { data, error } = await supabaseEskopi.rpc('claim_tier', { tier_num: t.tier });
+      if (error || !data) {
+        setStatusMsg(error?.message || 'Gagal klaim tier karier.');
+        return;
+      }
+      const res = data as {
+        bcoin_balance: number;
+        total_profit: number;
+        claimed_tiers: number[];
+        reward: number;
+      };
+      setSave((curr) => ({
+        ...curr,
+        bcoinBalance: Math.max(curr.bcoinBalance + res.reward, res.bcoin_balance),
+        totalProfit: Math.max(curr.totalProfit + res.reward, res.total_profit),
+        claimedTiers: res.claimed_tiers,
+      }));
+      setStatusMsg(`Target "${t.title}" tercapai! +${res.reward.toLocaleString()} BCoin!`);
+      if (t.isEndGame) setShowVictoryModal(true);
+      return;
+    }
+
+    const reward = getTierRewardBeans(t);
     const next: SaveState = {
       ...save,
-      bcoinBalance: save.bcoinBalance + t.rewardBeans,
+      bcoinBalance: save.bcoinBalance + reward,
       claimedTiers: [...save.claimedTiers, t.tier],
+      totalProfit: save.totalProfit + reward,
     };
     setSave(next);
-    persistCloudSave(next, user);
-    setStatusMsg(`Target "${t.title}" tercapai! +${t.rewardBeans.toLocaleString()} BCoin!`);
+    setStatusMsg(`Target "${t.title}" tercapai! +${reward.toLocaleString()} BCoin!`);
     if (t.isEndGame) setShowVictoryModal(true);
   };
 
@@ -1085,7 +1132,11 @@ export function App() {
     if (save.lastCheckinDate === today) return;
 
     if (user && supabaseEskopi) {
-      await persistCloudSave(save, user);
+      const synced = await persistCloudSave(save, user);
+      if (!synced) {
+        setStatusMsg('Gagal menyinkronkan progres ke server. Coba lagi.');
+        return;
+      }
       const { data, error } = await supabaseEskopi.rpc('claim_daily_checkin');
       if (error || !data) {
         setStatusMsg(error?.message || 'Gagal klaim absen harian.');
@@ -1102,7 +1153,7 @@ export function App() {
       setSave((curr) => ({
         ...curr,
         beansBalance: res.beans_balance,
-        bcoinBalance: res.bcoin_balance,
+        bcoinBalance: Math.max(curr.bcoinBalance + res.bcoin_gain, res.bcoin_balance),
         dailyStreak: res.daily_streak,
         lastCheckinDate: res.last_checkin_date,
       }));
@@ -1153,7 +1204,11 @@ export function App() {
     if (ds.bonusClaimed || ds.claimedIds.length < DAILY_QUESTS.length) return;
 
     if (user && supabaseEskopi) {
-      await persistCloudSave(save, user);
+      const synced = await persistCloudSave(save, user);
+      if (!synced) {
+        setStatusMsg('Gagal menyinkronkan progres ke server. Coba lagi.');
+        return;
+      }
       const { data, error } = await supabaseEskopi.rpc('claim_daily_bonus');
       if (error || !data) {
         setStatusMsg(error?.message || 'Gagal klaim bonus harian.');
@@ -1234,7 +1289,11 @@ export function App() {
     if (save.claimedAchievements.includes(ach.id) || !isAchievementMet(ach.id)) return;
 
     if (user && supabaseEskopi) {
-      await persistCloudSave(save, user);
+      const synced = await persistCloudSave(save, user);
+      if (!synced) {
+        setStatusMsg('Gagal menyinkronkan progres ke server. Coba lagi.');
+        return;
+      }
       const { data, error } = await supabaseEskopi.rpc('claim_achievement', { ach_id: ach.id });
       if (error || !data) {
         setStatusMsg(error?.message || 'Gagal klaim prestasi.');
@@ -1259,8 +1318,52 @@ export function App() {
     setStatusMsg(`🏅 Prestasi "${ach.title}" tercapai! +${ach.rewardBeans} BEANS!`);
   };
 
-  const handlePrestige = () => {
+  const handlePrestige = async () => {
     if (!save.claimedTiers.includes(6)) return;
+
+    if (user && supabaseEskopi) {
+      const synced = await persistCloudSave(save, user);
+      if (!synced) {
+        setStatusMsg('Gagal menyinkronkan progres ke server. Coba lagi.');
+        return;
+      }
+      const { data, error } = await supabaseEskopi.rpc('perform_prestige');
+      if (error || !data) {
+        setStatusMsg(error?.message || 'Gagal melakukan Prestige.');
+        return;
+      }
+      const res = data as {
+        prestige_level: number;
+        day: number;
+        bcoin_balance: number;
+        pro_barista_until_day: number;
+        rush_until_day: number;
+        rush_multiplier: number;
+      };
+      setSave((curr) => ({
+        ...DEFAULT_SAVE,
+        beansBalance: curr.beansBalance,
+        discoveredRecipes: curr.discoveredRecipes,
+        claimedAchievements: curr.claimedAchievements,
+        dailyStreak: curr.dailyStreak,
+        lastCheckinDate: curr.lastCheckinDate,
+        dailyState: curr.dailyState,
+        proBaristaUntilDay: res.pro_barista_until_day,
+        rushUntilDay: res.rush_until_day,
+        rushMultiplier: res.rush_multiplier,
+        incomeBoostUntil: curr.incomeBoostUntil,
+        prestigeLevel: res.prestige_level,
+        day: res.day,
+        bcoinBalance: res.bcoin_balance,
+        totalCupsSold: curr.totalCupsSold,
+        totalProfit: curr.totalProfit,
+        lastActiveAt: new Date().toISOString(),
+      }));
+      setShowVictoryModal(false);
+      setStatusMsg(`Prestige Lv.${res.prestige_level}! Bonus Permanen +${res.prestige_level * 50}% BCoin!`);
+      return;
+    }
+
     const remainingProDays = save.proBaristaUntilDay >= save.day ? save.proBaristaUntilDay - save.day : -1;
     const remainingRushDays =
       isRushActive && save.rushMultiplier === 4 ? save.rushUntilDay - save.day : -1;
@@ -1275,13 +1378,13 @@ export function App() {
       proBaristaUntilDay: remainingProDays >= 0 ? 1 + remainingProDays : 0,
       rushUntilDay: remainingRushDays >= 0 ? 1 + remainingRushDays : 0,
       rushMultiplier: remainingRushDays >= 0 ? 4 : 1,
+      incomeBoostUntil: save.incomeBoostUntil,
       prestigeLevel: save.prestigeLevel + 1,
       totalCupsSold: save.totalCupsSold,
       totalProfit: save.totalProfit,
       lastActiveAt: new Date().toISOString(),
     };
     setSave(next);
-    persistCloudSave(next, user);
     setShowVictoryModal(false);
     setStatusMsg(`Prestige Lv.${next.prestigeLevel}! Bonus Permanen +${next.prestigeLevel * 50}% BCoin!`);
   };
@@ -1291,7 +1394,11 @@ export function App() {
     amount = 0
   ): Promise<boolean> => {
     if (!user || !supabaseEskopi) return false;
-    await persistCloudSave(save, user);
+    const synced = await persistCloudSave(save, user);
+    if (!synced) {
+      setStatusMsg('Gagal menyinkronkan progres ke server. Coba lagi.');
+      return false;
+    }
     const { data, error } = await supabaseEskopi.rpc('spend_beans', {
       action_type: actionType,
       amount,
@@ -1311,7 +1418,7 @@ export function App() {
     setSave((curr) => ({
       ...curr,
       beansBalance: res.beans_balance,
-      bcoinBalance: res.bcoin_balance,
+      bcoinBalance: Math.max(curr.bcoinBalance, res.bcoin_balance),
       incomeBoostUntil: res.income_boost_until,
       rushUntilDay: res.rush_until_day,
       rushMultiplier: res.rush_multiplier,
@@ -1323,13 +1430,17 @@ export function App() {
     return true;
   };
 
+  const effectiveBeansToBcoinRate = Math.round(
+    BEANS_TO_BCOIN_BASE_RATE * (LOCATION_CONVERT_SCALE[save.locationId] ?? 1) * prestigeMultiplier
+  );
+
   const convertBeansToBCoin = async (beansCost: number) => {
     if (beansCost <= 0 || save.beansBalance < beansCost) {
       setStatusMsg('BEANS tidak cukup! Top-up dulu lewat Saweria.');
       if (user) setSaweriaModalOpen(true);
       return;
     }
-    const bcoinGained = beansCost * BEANS_TO_BCOIN_RATE;
+    const bcoinGained = beansCost * effectiveBeansToBcoinRate;
     if (user && supabaseEskopi) {
       const ok = await runSpendBeansRpc('convert', beansCost);
       if (ok) {
@@ -1436,8 +1547,8 @@ export function App() {
   const requestConvertBeansConfirm = (amt: number) => {
     setBeansConfirm({
       title: `🪙 TUKAR ${amt} BEANS`,
-      description: `Menukarkan ${amt} BEANS menjadi ${(amt * BEANS_TO_BCOIN_RATE).toLocaleString()} BCoin untuk modal kedai.`,
-      effectText: `+${(amt * BEANS_TO_BCOIN_RATE).toLocaleString()} BCoin langsung masuk ke saldo kedai`,
+      description: `Menukarkan ${amt} BEANS menjadi ${(amt * effectiveBeansToBcoinRate).toLocaleString()} BCoin untuk modal kedai.`,
+      effectText: `+${(amt * effectiveBeansToBcoinRate).toLocaleString()} BCoin langsung masuk ke saldo kedai`,
       costBeans: amt,
       onConfirm: () => convertBeansToBCoin(amt),
     });
@@ -1569,7 +1680,7 @@ export function App() {
     setStatusMsg('Keluar berhasil (mode tamu).');
   };
 
-  const resolveCloudConflict = (choice: 'cloud' | 'local') => {
+  const resolveCloudConflict = async (choice: 'cloud' | 'local') => {
     if (!cloudConflict) return;
     const { user: loggedUser, cloud, local } = cloudConflict;
     try {
@@ -1580,18 +1691,31 @@ export function App() {
     if (choice === 'cloud') {
       const withOffline = applyOfflineProgress(cloud);
       setSave(withOffline);
-      persistCloudSave(withOffline, loggedUser, true);
+      await persistCloudSave(withOffline, loggedUser, false);
       setStatusMsg('Menggunakan progres Cloud (DB).');
     } else {
-      // Pertahankan saldo BEANS premium dari Cloud agar tidak hilang
+      // Pertahankan seluruh kolom yang dilindungi server dari Cloud agar client & DB tetap sinkron
       const mergedLocal: SaveState = {
         ...local,
-        beansBalance: Math.max(cloud.beansBalance, local.beansBalance),
+        beansBalance: cloud.beansBalance,
+        prestigeLevel: cloud.prestigeLevel,
+        claimedTiers: cloud.claimedTiers,
+        claimedAchievements: cloud.claimedAchievements,
+        proBaristaUntilDay: cloud.proBaristaUntilDay,
+        incomeBoostUntil: cloud.incomeBoostUntil,
+        dailyStreak: cloud.dailyStreak,
+        lastCheckinDate: cloud.lastCheckinDate,
         lastActiveAt: new Date().toISOString(),
       };
-      setSave(mergedLocal);
-      persistCloudSave(mergedLocal, loggedUser, true);
-      setStatusMsg('Progres lokal disimpan ke Cloud!');
+      const synced = await persistCloudSave(mergedLocal, loggedUser, false);
+      if (!synced) {
+        const fallbackCloud = applyOfflineProgress(cloud);
+        setSave(fallbackCloud);
+        setStatusMsg('Progres lokal melebihi batas validasi server; kembali ke progres Cloud.');
+      } else {
+        setSave(mergedLocal);
+        setStatusMsg('Progres lokal disimpan ke Cloud!');
+      }
     }
     setCloudConflict(null);
   };
@@ -2380,7 +2504,7 @@ export function App() {
                             {t.emoji} Tier {t.tier}: {t.title}
                           </p>
                           <p className="mt-0.5 text-[10px] text-slate-300">
-                            {getTierReqBeans(t).toLocaleString()} BC • {t.reqCups.toLocaleString()} gelas •{' '}
+                            {getTierReqBeans(t).toLocaleString()} BC • {getTierReqCups(t).toLocaleString()} gelas •{' '}
                             {t.reqUpgrades} upg • {t.reqBranches} cabang • Rep {t.reqRep}%
                           </p>
                         </div>
@@ -2398,8 +2522,8 @@ export function App() {
                           {claimed
                             ? 'Selesai'
                             : ready
-                              ? `Klaim +${t.rewardBeans.toLocaleString()} BC`
-                              : `+${t.rewardBeans.toLocaleString()} BC`}
+                              ? `Klaim +${getTierRewardBeans(t).toLocaleString()} BC`
+                              : `+${getTierRewardBeans(t).toLocaleString()} BC`}
                         </button>
                       </div>
                     );
@@ -2463,8 +2587,8 @@ export function App() {
                     💎 Saldo BEANS: {save.beansBalance.toLocaleString()} BEANS
                   </p>
                   <p className="text-[10px] text-cyan-100/75">
-                    Kurs resmi: 1 BEANS = {BEANS_TO_BCOIN_RATE} BCoin (Rp 1.000 = 100 BEANS = 1.000
-                    BCoin)
+                    Kurs saat ini: 1 BEANS = {effectiveBeansToBcoinRate.toLocaleString()} BCoin
+                    (skala lokasi & Prestige)
                   </p>
                 </div>
                 <button
@@ -2478,7 +2602,7 @@ export function App() {
               {/* Tukar BEANS -> BCoin */}
               <div className="pixel-panel bg-[#2a201b] p-3">
                 <p className="mb-2 text-xs font-bold text-amber-200">
-                  🪙 Tukar BEANS ke BCoin (1 BEANS = {BEANS_TO_BCOIN_RATE} BCoin)
+                  🪙 Tukar BEANS ke BCoin (1 BEANS = {effectiveBeansToBcoinRate.toLocaleString()} BCoin)
                 </p>
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                   {[10, 50, 100, 500].map((amt) => (
@@ -2489,7 +2613,7 @@ export function App() {
                     >
                       <span className="text-xs font-bold text-cyan-300">{amt} BEANS</span>
                       <span className="mt-0.5 text-[10px] font-bold text-amber-300">
-                        → {(amt * BEANS_TO_BCOIN_RATE).toLocaleString()} BCoin
+                        → {(amt * effectiveBeansToBcoinRate).toLocaleString()} BCoin
                       </span>
                     </button>
                   ))}
@@ -2835,7 +2959,7 @@ export function App() {
               👑 LEGENDA ES KOPI!
             </h2>
             <p className="mt-2 text-xs leading-relaxed text-amber-100/80">
-              Selamat! Anda berhasil menaklukkan Tier 6 dengan 5 Cabang Franchise dan{' '}
+              Selamat! Anda berhasil menaklukkan Tier 6 dengan 6 Cabang Franchise dan{' '}
               {save.totalCupsSold.toLocaleString()} gelas terjual!
             </p>
             <button

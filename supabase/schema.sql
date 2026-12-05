@@ -9,7 +9,7 @@ create table if not exists eskopi.saves (
   user_id uuid primary key references public.profiles (id) on delete cascade,
   day integer not null default 1,
   beans_balance integer not null default 0,
-  bcoin_balance integer not null default 150,
+  bcoin_balance bigint not null default 150,
   reputation numeric not null default 20,
   popularity numeric not null default 15,
   location_id text not null default 'residential',
@@ -34,8 +34,8 @@ create table if not exists eskopi.saves (
   last_checkin_date date,
   daily_state jsonb not null default '{}'::jsonb,
   last_active_at timestamptz not null default now(),
-  total_cups_sold integer not null default 0,
-  total_profit integer not null default 0,
+  total_cups_sold bigint not null default 0,
+  total_profit bigint not null default 0,
   updated_at timestamptz not null default now()
 );
 
@@ -108,7 +108,19 @@ declare
   is_trusted boolean :=
     auth.role() = 'service_role'
     or current_setting('eskopi.trusted_rpc', true) = '1';
-  max_bcoin_allowed integer;
+  max_bcoin_allowed bigint;
+  max_cups_allowed bigint;
+  elapsed_sec numeric;
+  prestige_mult numeric;
+  loc_base_per_min numeric;
+  branch_max_per_min numeric;
+  old_upg_sum integer := 0;
+  new_upg_sum integer := 0;
+  old_br_sum integer := 0;
+  new_br_sum integer := 0;
+  k text;
+  v integer;
+  required_cups bigint;
 begin
   if is_trusted then
     return new;
@@ -119,48 +131,369 @@ begin
   new.popularity := greatest(5, least(100, coalesce(new.popularity, 15)));
   new.price_per_cup := greatest(2, least(120, coalesce(new.price_per_cup, 9)));
   new.bcoin_balance := greatest(0, coalesce(new.bcoin_balance, 150));
+  new.day := greatest(1, coalesce(new.day, 1));
+  new.updated_at := now();
 
   if tg_op = 'INSERT' then
-    -- User baru tidak bisa menyuntikkan BEANS/Prestige/Achievement lewat INSERT client
+    -- User baru tidak bisa menyuntikkan saldo/progres/BEANS/Prestige/Achievement lewat INSERT client
     new.beans_balance := 0;
+    new.bcoin_balance := 150;
+    new.total_cups_sold := 0;
+    new.total_profit := 0;
+    new.location_id := 'residential';
+    new.unlocked_locations := '["residential"]'::jsonb;
+    new.active_menu_id := 'kopi-klasik';
+    new.upgrade_levels := '{}'::jsonb;
+    new.upgrades := '[]'::jsonb;
+    new.branches := '{}'::jsonb;
+    new.discovered_recipes := '[]'::jsonb;
+    new.day := 1;
     new.prestige_level := 0;
     new.claimed_achievements := '[]'::jsonb;
+    new.claimed_tiers := '[]'::jsonb;
     new.daily_streak := 0;
     new.last_checkin_date := null;
     new.pro_barista_until_day := 0;
     new.income_boost_until := null;
+    new.rush_until_day := 0;
+    new.rush_multiplier := 1;
+    new.rush_cooldown_until_day := 0;
+    new.daily_state := '{}'::jsonb;
+    new.last_active_at := now();
     return new;
   end if;
 
-  -- Kunci kolom sensitif saat UPDATE langsung dari client
+  -- Kunci kolom sensitif saat UPDATE langsung dari client (wajib lewat RPC server)
   new.beans_balance := old.beans_balance;
   new.daily_streak := old.daily_streak;
   new.last_checkin_date := old.last_checkin_date;
   new.claimed_achievements := old.claimed_achievements;
+  new.claimed_tiers := old.claimed_tiers;
+  new.prestige_level := old.prestige_level;
   new.pro_barista_until_day := old.pro_barista_until_day;
   new.income_boost_until := old.income_boost_until;
 
-  -- Validasi Prestige: hanya boleh naik +1 jika Tier 6 sudah diklaim
-  if new.prestige_level < old.prestige_level then
-    raise exception 'Invalid prestige downgrade';
+  elapsed_sec := greatest(0.1, least(46800, extract(epoch from (now() - coalesce(old.updated_at, now())))::numeric));
+
+  if elapsed_sec < 0.8 and (
+    new.total_cups_sold > old.total_cups_sold
+    or (new.bcoin_balance > old.bcoin_balance
+        and jsonb_array_length(coalesce(new.daily_state -> 'claimedIds', '[]'::jsonb))
+            <= jsonb_array_length(coalesce(old.daily_state -> 'claimedIds', '[]'::jsonb)))
+    or new.reputation > old.reputation
+  ) then
+    raise exception 'Terlalu banyak permintaan dalam waktu singkat';
   end if;
-  if new.prestige_level > old.prestige_level then
-    if new.prestige_level <> old.prestige_level + 1
-       or not (coalesce(old.claimed_tiers, '[]'::jsonb) @> '[6]'::jsonb) then
-      raise exception 'Prestige tidak valid sebelum Tier 6 selesai';
+
+  -- Validasi day & rush booster
+  if new.day < old.day then
+    raise exception 'Invalid day downgrade';
+  end if;
+  if new.day > old.day + greatest(2, ceil(elapsed_sec / 60.0)::integer + 1) then
+    raise exception 'Lonjakan day mencurigakan';
+  end if;
+  if coalesce(new.rush_multiplier, 1) not in (1, 2, 4) then
+    raise exception 'Nilai rush_multiplier tidak valid';
+  end if;
+  if coalesce(new.rush_multiplier, 1) > 2 and new.rush_multiplier is distinct from old.rush_multiplier then
+    raise exception 'Mega Rush 4x hanya dapat diaktifkan lewat RPC spend_beans';
+  end if;
+  if coalesce(old.rush_multiplier, 1) = 4 and coalesce(new.rush_until_day, 0) >= new.day
+     and coalesce(new.rush_multiplier, 1) = 2 then
+    raise exception 'Tidak dapat menurunkan Mega Rush 4x menjadi 2x';
+  end if;
+  if coalesce(old.rush_multiplier, 1) > 2 and coalesce(new.rush_until_day, 0) > coalesce(old.rush_until_day, 0) then
+    raise exception 'Perpanjangan Mega Rush 4x hanya lewat RPC spend_beans';
+  end if;
+  if coalesce(old.rush_multiplier, 1) = 2 and coalesce(new.rush_multiplier, 1) = 2
+     and coalesce(new.rush_until_day, 0) > coalesce(old.rush_until_day, 0) then
+    raise exception 'Perpanjangan Rush Hour 2x gratis tidak valid';
+  end if;
+  if coalesce(new.rush_multiplier, 1) = 2 and coalesce(old.rush_multiplier, 1) = 1 then
+    if new.day < coalesce(old.rush_cooldown_until_day, 0) then
+      raise exception 'Rush Hour masih dalam masa cooldown';
+    end if;
+    if coalesce(new.rush_until_day, new.day) > new.day then
+      raise exception 'Durasi Rush Hour 2x gratis maksimal 1 hari';
+    end if;
+    new.rush_cooldown_until_day := coalesce(new.rush_until_day, new.day) + 3;
+  elsif coalesce(new.rush_multiplier, 1) = 1 then
+    new.rush_cooldown_until_day := greatest(coalesce(old.rush_cooldown_until_day, 0), coalesce(new.rush_cooldown_until_day, 0));
+  end if;
+
+  -- Batasi lonjakan reputasi per sync dan wajib ada penjualan gelas baru
+  if new.reputation > coalesce(old.reputation, 20) then
+    if new.total_cups_sold <= old.total_cups_sold then
+      new.reputation := old.reputation;
+    elsif new.reputation > coalesce(old.reputation, 20) + greatest(1, ceil(elapsed_sec * 1.0)) then
+      new.reputation := least(100, coalesce(old.reputation, 20) + greatest(1, ceil(elapsed_sec * 1.0)));
     end if;
   end if;
 
-  -- Validasi total penjualan tidak boleh turun atau melonjak ekstrem dalam 1 request
+  -- Validasi active_menu_id terhadap unlocked_locations & gate lokasi
+  if coalesce(new.active_menu_id, 'kopi-klasik') not in ('kopi-klasik', 'gula-aren', 'caramel-macchiato', 'cold-brew', 'matcha-espresso') then
+    raise exception 'Menu kopi tidak valid';
+  end if;
+  k := case coalesce(new.active_menu_id, 'kopi-klasik')
+    when 'matcha-espresso' then 'smallstore'
+    when 'cold-brew' then 'mall'
+    when 'caramel-macchiato' then 'office'
+    when 'gula-aren' then 'park'
+    else 'residential'
+  end;
+  if not (coalesce(new.unlocked_locations, '["residential"]'::jsonb) ? k) then
+    raise exception 'Lokasi untuk menu % belum terbuka', new.active_menu_id;
+  end if;
+  required_cups := case coalesce(new.active_menu_id, 'kopi-klasik')
+    when 'matcha-espresso' then 20000
+    when 'cold-brew' then 6000
+    when 'caramel-macchiato' then 1500
+    when 'gula-aren' then 250
+    else 0
+  end;
+  if coalesce(new.total_cups_sold, 0) < required_cups then
+    raise exception 'Menu % belum terbuka', new.active_menu_id;
+  end if;
+
+  -- Validasi location_id, unlocked_locations & gate minimal penjualan
+  if not (coalesce(new.unlocked_locations, '["residential"]'::jsonb) ? coalesce(new.location_id, 'residential')) then
+    raise exception 'Lokasi aktif belum terbuka';
+  end if;
+  for k in
+    select elem from jsonb_array_elements_text(coalesce(new.unlocked_locations, '["residential"]'::jsonb)) as elem
+  loop
+    if k not in ('residential', 'park', 'office', 'mall', 'smallstore', 'bigstore') then
+      raise exception 'Lokasi unlocked tidak valid';
+    end if;
+    required_cups := case k
+      when 'bigstore' then 50000
+      when 'smallstore' then 20000
+      when 'mall' then 6000
+      when 'office' then 1500
+      when 'park' then 250
+      else 0
+    end;
+    if coalesce(new.total_cups_sold, 0) < required_cups then
+      raise exception 'Syarat penjualan untuk lokasi % belum terpenuhi', k;
+    end if;
+  end loop;
+  if new.location_id is distinct from old.location_id then
+    required_cups := case new.location_id
+      when 'bigstore' then 50000
+      when 'smallstore' then 20000
+      when 'mall' then 6000
+      when 'office' then 1500
+      when 'park' then 250
+      else 0
+    end;
+    if coalesce(new.total_cups_sold, 0) < required_cups then
+      raise exception 'Syarat penjualan untuk lokasi baru belum terpenuhi';
+    end if;
+  end if;
+
+  -- Validasi upgrade_levels (maks level 10, maks +3 level per sync)
+  for k, v in
+    select key, coalesce((value)::integer, 0)
+    from jsonb_each_text(coalesce(old.upgrade_levels, '{}'::jsonb))
+  loop
+    old_upg_sum := old_upg_sum + greatest(0, least(10, v));
+  end loop;
+  for k, v in
+    select key, coalesce((value)::integer, 0)
+    from jsonb_each_text(coalesce(new.upgrade_levels, '{}'::jsonb))
+  loop
+    if k not in ('espresso', 'promo', 'cooler', 'canopy') or v < 0 or v > 10 then
+      raise exception 'Data upgrade_levels tidak valid';
+    end if;
+    new_upg_sum := new_upg_sum + v;
+  end loop;
+  if new_upg_sum > old_upg_sum + 3 then
+    raise exception 'Lonjakan upgrade_levels mencurigakan';
+  end if;
+
+  -- Sinkronkan array `upgrades` dari `upgrade_levels` (mencegah manipulasi langsung `upgrades`)
+  select coalesce(jsonb_agg(key), '[]'::jsonb) into new.upgrades
+  from jsonb_each_text(coalesce(new.upgrade_levels, '{}'::jsonb))
+  where coalesce(value::integer, 0) > 0;
+
+  -- Validasi branches (maks level 10, maks +2 level per sync, wajib penuhi gate penjualan lokasi)
+  for k, v in
+    select key, coalesce((value)::integer, 0)
+    from jsonb_each_text(coalesce(old.branches, '{}'::jsonb))
+  loop
+    old_br_sum := old_br_sum + greatest(0, least(10, v));
+  end loop;
+  for k, v in
+    select key, coalesce((value)::integer, 0)
+    from jsonb_each_text(coalesce(new.branches, '{}'::jsonb))
+  loop
+    if k not in ('residential', 'park', 'office', 'mall', 'smallstore', 'bigstore') or v < 0 or v > 10 then
+      raise exception 'Data branches tidak valid';
+    end if;
+    if v > 0 then
+      if not (coalesce(new.unlocked_locations, '["residential"]'::jsonb) ? k) then
+        raise exception 'Lokasi untuk cabang % belum terbuka', k;
+      end if;
+      required_cups := case k
+        when 'bigstore' then 50000
+        when 'smallstore' then 20000
+        when 'mall' then 6000
+        when 'office' then 1500
+        when 'park' then 250
+        else 0
+      end;
+      if coalesce(new.total_cups_sold, 0) < required_cups then
+        raise exception 'Syarat penjualan untuk cabang % belum terpenuhi', k;
+      end if;
+    end if;
+    new_br_sum := new_br_sum + v;
+  end loop;
+  if new_br_sum > old_br_sum + 2 then
+    raise exception 'Lonjakan branches mencurigakan';
+  end if;
+
+  -- Validasi discovered_recipes (harus ID menu valid & unik, maks 5, maks +1 per sync)
+  if jsonb_array_length(coalesce(new.discovered_recipes, '[]'::jsonb)) > 5
+     or jsonb_array_length(coalesce(new.discovered_recipes, '[]'::jsonb))
+        > jsonb_array_length(coalesce(old.discovered_recipes, '[]'::jsonb)) + 1 then
+    raise exception 'Lonjakan discovered_recipes mencurigakan';
+  end if;
+  if exists (
+    select 1 from jsonb_array_elements_text(coalesce(new.discovered_recipes, '[]'::jsonb)) as elem
+    where elem not in ('kopi-klasik', 'gula-aren', 'caramel-macchiato', 'cold-brew', 'matcha-espresso')
+  ) or (select count(distinct elem) from jsonb_array_elements_text(coalesce(new.discovered_recipes, '[]'::jsonb)) as elem)
+       <> jsonb_array_length(coalesce(new.discovered_recipes, '[]'::jsonb)) then
+    raise exception 'Data discovered_recipes tidak valid';
+  end if;
+  if jsonb_array_length(coalesce(new.discovered_recipes, '[]'::jsonb))
+     > jsonb_array_length(coalesce(old.discovered_recipes, '[]'::jsonb))
+     and coalesce(new.total_cups_sold, 0) < 10 then
+    raise exception 'Belum memenuhi syarat penjualan untuk resep rahasia';
+  end if;
+
+  -- Kunci status bonusClaimed & validasi klaim misi harian pada daily_state
+  if new.daily_state is not null then
+    if jsonb_array_length(coalesce(new.daily_state -> 'claimedIds', '[]'::jsonb)) > 3 then
+      new.daily_state := jsonb_set(new.daily_state, '{claimedIds}', '[]'::jsonb);
+    end if;
+    if (old.daily_state ->> 'date') = (new.daily_state ->> 'date') then
+      -- Cegah claimedIds dikurangi/di-toggle pada hari yang sama untuk farming BCoin
+      if not (coalesce(new.daily_state -> 'claimedIds', '[]'::jsonb) @> coalesce(old.daily_state -> 'claimedIds', '[]'::jsonb)) then
+        new.daily_state := jsonb_set(new.daily_state, '{claimedIds}', coalesce(old.daily_state -> 'claimedIds', '[]'::jsonb));
+      end if;
+      if coalesce((new.daily_state ->> 'cups')::integer, 0)
+         > coalesce((old.daily_state ->> 'cups')::integer, 0) + (new.total_cups_sold - old.total_cups_sold) then
+        new.daily_state := jsonb_set(
+          new.daily_state,
+          '{cups}',
+          to_jsonb(coalesce((old.daily_state ->> 'cups')::integer, 0) + (new.total_cups_sold - old.total_cups_sold))
+        );
+      end if;
+      if coalesce((new.daily_state ->> 'upgrades')::integer, 0)
+         > coalesce((old.daily_state ->> 'upgrades')::integer, 0)
+           + greatest(0, (new_upg_sum - old_upg_sum) + (new_br_sum - old_br_sum)) then
+        new.daily_state := jsonb_set(
+          new.daily_state,
+          '{upgrades}',
+          to_jsonb(
+            coalesce((old.daily_state ->> 'upgrades')::integer, 0)
+            + greatest(0, (new_upg_sum - old_upg_sum) + (new_br_sum - old_br_sum))
+          )
+        );
+      end if;
+    else
+      if coalesce((new.daily_state ->> 'cups')::integer, 0) > (new.total_cups_sold - old.total_cups_sold) then
+        new.daily_state := jsonb_set(new.daily_state, '{cups}', to_jsonb(new.total_cups_sold - old.total_cups_sold));
+      end if;
+      if coalesce((new.daily_state ->> 'upgrades')::integer, 0)
+         > greatest(0, (new_upg_sum - old_upg_sum) + (new_br_sum - old_br_sum)) then
+        new.daily_state := jsonb_set(
+          new.daily_state,
+          '{upgrades}',
+          to_jsonb(greatest(0, (new_upg_sum - old_upg_sum) + (new_br_sum - old_br_sum)))
+        );
+      end if;
+      if jsonb_array_length(coalesce(new.daily_state -> 'claimedIds', '[]'::jsonb)) > 0
+         and coalesce(new.total_cups_sold, 0) <= coalesce(old.total_cups_sold, 0) then
+        new.daily_state := jsonb_set(new.daily_state, '{claimedIds}', '[]'::jsonb);
+      end if;
+    end if;
+    if coalesce(new.daily_state -> 'claimedIds', '[]'::jsonb) @> '"cups"'::jsonb
+       and not (coalesce(old.daily_state -> 'claimedIds', '[]'::jsonb) @> '"cups"'::jsonb)
+       and coalesce((new.daily_state ->> 'cups')::integer, 0) < 100 then
+      raise exception 'Misi harian cups belum memenuhi target';
+    end if;
+    if coalesce(new.daily_state -> 'claimedIds', '[]'::jsonb) @> '"taps"'::jsonb
+       and not (coalesce(old.daily_state -> 'claimedIds', '[]'::jsonb) @> '"taps"'::jsonb)
+       and coalesce((new.daily_state ->> 'taps')::integer, 0) < 40 then
+      raise exception 'Misi harian taps belum memenuhi target';
+    end if;
+    if coalesce(new.daily_state -> 'claimedIds', '[]'::jsonb) @> '"upgrades"'::jsonb
+       and not (coalesce(old.daily_state -> 'claimedIds', '[]'::jsonb) @> '"upgrades"'::jsonb)
+       and coalesce((new.daily_state ->> 'upgrades')::integer, 0) < 2 then
+      raise exception 'Misi harian upgrades belum memenuhi target';
+    end if;
+    if (old.daily_state ->> 'date') = (new.daily_state ->> 'date')
+       and coalesce((old.daily_state ->> 'bonusClaimed')::boolean, false) then
+      new.daily_state := jsonb_set(new.daily_state, '{bonusClaimed}', 'true'::jsonb);
+    else
+      new.daily_state := jsonb_set(new.daily_state, '{bonusClaimed}', 'false'::jsonb);
+    end if;
+  end if;
+
+  -- Cegah manipulasi last_active_at ke masa lalu yang jauh untuk offline earnings
+  new.last_active_at := least(
+    now(),
+    greatest(
+      coalesce(old.last_active_at, now() - interval '13 hours'),
+      coalesce(new.last_active_at, now())
+    )
+  );
+
+  -- Validasi lonjakan total_cups_sold & bcoin_balance berbasis elapsed time ketat
+  -- (claimed_tiers & prestige_level dikunci ke RPC claim_tier() & perform_prestige())
   if new.total_cups_sold < old.total_cups_sold then
     raise exception 'Invalid total_cups_sold decrease';
   end if;
-  if new.total_cups_sold - old.total_cups_sold > 2500 then
+
+  max_cups_allowed := old.total_cups_sold
+    + ceil(160 * (elapsed_sec / 60.0))::bigint
+    + (case when elapsed_sec >= 5 then 10 else 0 end);
+  if new.total_cups_sold > max_cups_allowed then
     raise exception 'Lonjakan total_cups_sold mencurigakan';
   end if;
 
-  -- Validasi lonjakan BCoin wajar per request (mengakomodasi offline 13 jam + Tier 6)
-  max_bcoin_allowed := greatest(2000000, old.bcoin_balance * 3 + 500000);
+  prestige_mult := 1 + coalesce(old.prestige_level, 0) * 0.5;
+  loc_base_per_min := case coalesce(old.location_id, 'residential')
+    when 'bigstore' then 10000
+    when 'smallstore' then 6500
+    when 'mall' then 4000
+    when 'office' then 2400
+    when 'park' then 1400
+    else 800
+  end;
+  branch_max_per_min := case
+    when coalesce(old.branches, '{}'::jsonb) ? 'bigstore' then 35000
+    when coalesce(old.branches, '{}'::jsonb) <> '{}'::jsonb then 15000
+    else 0
+  end;
+
+  max_bcoin_allowed := old.bcoin_balance
+    + ceil((loc_base_per_min + branch_max_per_min) * prestige_mult * 8 * (elapsed_sec / 60.0))::bigint
+    + (case when elapsed_sec >= 5 then 500 else 0 end)
+    + (case when jsonb_array_length(coalesce(new.daily_state -> 'claimedIds', '[]'::jsonb))
+                 > jsonb_array_length(coalesce(old.daily_state -> 'claimedIds', '[]'::jsonb))
+            then ceil(
+              (case coalesce(old.location_id, 'residential')
+                when 'bigstore' then 6
+                when 'smallstore' then 5
+                when 'mall' then 4
+                when 'office' then 3
+                when 'park' then 2
+                else 1
+              end) * prestige_mult * 1500
+            )::bigint
+            else 0 end);
   if new.bcoin_balance > max_bcoin_allowed then
     raise exception 'Lonjakan bcoin_balance mencurigakan';
   end if;
@@ -206,7 +539,7 @@ declare
   uid uuid := auth.uid();
   s record;
   cost integer := 0;
-  new_bcoin integer;
+  new_bcoin bigint;
   new_income_until timestamptz;
   new_rush_until integer;
   new_rush_mult integer;
@@ -228,11 +561,22 @@ begin
   new_barista_until := s.pro_barista_until_day;
 
   if action_type = 'convert' then
-    if amount not in (10, 50, 100, 500) then
+    if amount is null or amount not in (10, 50, 100, 500) then
       raise exception 'Paket konversi tidak valid';
     end if;
     cost := amount;
-    new_bcoin := s.bcoin_balance + (amount * 10);
+    new_bcoin := s.bcoin_balance + round(
+      amount * 10
+      * (case coalesce(s.location_id, 'residential')
+          when 'bigstore' then 120
+          when 'smallstore' then 50
+          when 'mall' then 20
+          when 'office' then 8
+          when 'park' then 3
+          else 1
+        end)
+      * (1 + coalesce(s.prestige_level, 0) * 0.5)
+    )::bigint;
   elsif action_type = 'income_boost' then
     if s.income_boost_until is not null and s.income_boost_until > now() then
       raise exception 'Turbo Pendapatan 2x masih aktif';
@@ -382,14 +726,14 @@ begin
   end if;
 
   ds := coalesce(s.daily_state, '{}'::jsonb);
-  if (ds ->> 'date') <> today_text then
+  if coalesce(ds ->> 'date', '') <> today_text then
     raise exception 'Misi harian belum selesai hari ini';
   end if;
   if coalesce((ds ->> 'bonusClaimed')::boolean, false) then
     raise exception 'Bonus harian sudah diklaim';
   end if;
-  if jsonb_array_length(coalesce(ds -> 'claimedIds', '[]'::jsonb)) < 3 then
-    raise exception 'Selesaikan dan klaim 3 misi harian terlebih dahulu';
+  if (select count(distinct elem) from jsonb_array_elements_text(coalesce(ds -> 'claimedIds', '[]'::jsonb)) as elem where elem in ('cups', 'taps', 'upgrades')) < 3 then
+    raise exception 'Selesaikan dan klaim 3 misi harian yang valid terlebih dahulu';
   end if;
 
   ds := jsonb_set(ds, '{bonusClaimed}', 'true'::jsonb);
@@ -504,14 +848,187 @@ grant execute on function eskopi.claim_daily_checkin() to authenticated;
 grant execute on function eskopi.claim_daily_bonus() to authenticated;
 grant execute on function eskopi.claim_achievement(text) to authenticated;
 
--- Leaderboard Es Kopi (diurutkan dari BCoin terbanyak & gelas terjual)
+-- RPC Server Resmi: Klaim Tier Karier (validasi syarat & reward di server)
+drop function if exists eskopi.claim_tier(integer);
+create or replace function eskopi.claim_tier(tier_num integer)
+returns jsonb
+language plpgsql
+security definer set search_path = eskopi, public
+as $$
+declare
+  uid uuid := auth.uid();
+  s record;
+  req_beans bigint;
+  req_cups bigint;
+  req_upgrades integer;
+  req_branches integer;
+  req_rep numeric;
+  base_reward bigint;
+  final_reward bigint;
+  owned_branches integer;
+begin
+  if uid is null then
+    raise exception 'Not authenticated';
+  end if;
+  if tier_num is null or tier_num < 1 or tier_num > 6 then
+    raise exception 'Tier tidak valid';
+  end if;
+
+  select * into s from eskopi.saves where user_id = uid for update;
+  if not found then
+    raise exception 'Save data tidak ditemukan';
+  end if;
+
+  if coalesce(s.claimed_tiers, '[]'::jsonb) @> to_jsonb(tier_num) then
+    raise exception 'Tier sudah diklaim';
+  end if;
+
+  if tier_num = 1 then
+    req_beans := 500; req_cups := 50; req_upgrades := 0; req_branches := 0; req_rep := 25; base_reward := 150;
+  elsif tier_num = 2 then
+    req_beans := 2500; req_cups := 250; req_upgrades := 2; req_branches := 0; req_rep := 45; base_reward := 450;
+  elsif tier_num = 3 then
+    req_beans := 10000; req_cups := 1000; req_upgrades := 4; req_branches := 1; req_rep := 65; base_reward := 1500;
+  elsif tier_num = 4 then
+    req_beans := 50000; req_cups := 3500; req_upgrades := 4; req_branches := 2; req_rep := 75; base_reward := 5000;
+  elsif tier_num = 5 then
+    req_beans := 350000; req_cups := 25000; req_upgrades := 4; req_branches := 4; req_rep := 85; base_reward := 20000;
+  else
+    req_beans := 2500000; req_cups := 80000; req_upgrades := 4; req_branches := 6; req_rep := 90; base_reward := 75000;
+  end if;
+
+  req_beans := round(req_beans * (1 + coalesce(s.prestige_level, 0) * 0.35))::bigint;
+  if tier_num = 6 then
+    req_cups := req_cups * (1 + coalesce(s.prestige_level, 0));
+  end if;
+
+  select count(*) into owned_branches
+  from jsonb_each_text(coalesce(s.branches, '{}'::jsonb))
+  where coalesce(value::integer, 0) > 0;
+
+  if s.bcoin_balance < req_beans
+     or s.total_cups_sold < req_cups
+     or jsonb_array_length(coalesce(s.upgrades, '[]'::jsonb)) < req_upgrades
+     or owned_branches < req_branches
+     or s.reputation < req_rep then
+    raise exception 'Syarat Tier % belum terpenuhi', tier_num;
+  end if;
+
+  final_reward := round(base_reward * (1 + coalesce(s.prestige_level, 0) * 0.5))::bigint;
+
+  perform set_config('eskopi.trusted_rpc', '1', true);
+
+  update eskopi.saves
+  set
+    bcoin_balance = s.bcoin_balance + final_reward,
+    total_profit = s.total_profit + final_reward,
+    claimed_tiers = coalesce(s.claimed_tiers, '[]'::jsonb) || to_jsonb(tier_num),
+    updated_at = now()
+  where user_id = uid
+  returning * into s;
+
+  perform set_config('eskopi.trusted_rpc', '0', true);
+
+  return jsonb_build_object(
+    'bcoin_balance', s.bcoin_balance,
+    'total_profit', s.total_profit,
+    'claimed_tiers', s.claimed_tiers,
+    'reward', final_reward
+  );
+end;
+$$;
+
+-- RPC Server Resmi: Prestige / Reborn setelah Tier 6 selesai
+drop function if exists eskopi.perform_prestige();
+create or replace function eskopi.perform_prestige()
+returns jsonb
+language plpgsql
+security definer set search_path = eskopi, public
+as $$
+declare
+  uid uuid := auth.uid();
+  s record;
+  rem_pro integer;
+  rem_rush integer;
+begin
+  if uid is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  select * into s from eskopi.saves where user_id = uid for update;
+  if not found then
+    raise exception 'Save data tidak ditemukan';
+  end if;
+
+  if not (coalesce(s.claimed_tiers, '[]'::jsonb) @> '[6]'::jsonb) then
+    raise exception 'Tier 6 harus diselesaikan sebelum Prestige';
+  end if;
+
+  if s.total_cups_sold < (coalesce(s.prestige_level, 0) + 1)::bigint * 80000 then
+    raise exception 'Syarat penjualan untuk Prestige belum terpenuhi';
+  end if;
+
+  rem_pro := case when coalesce(s.pro_barista_until_day, 0) >= coalesce(s.day, 1)
+    then s.pro_barista_until_day - s.day else -1 end;
+  rem_rush := case when coalesce(s.rush_multiplier, 1) = 4 and coalesce(s.rush_until_day, 0) >= coalesce(s.day, 1)
+    then s.rush_until_day - s.day else -1 end;
+
+  perform set_config('eskopi.trusted_rpc', '1', true);
+
+  update eskopi.saves
+  set
+    day = 1,
+    bcoin_balance = 150,
+    reputation = 20,
+    popularity = 15,
+    location_id = 'residential',
+    unlocked_locations = '["residential"]'::jsonb,
+    active_menu_id = 'kopi-klasik',
+    price_per_cup = 9,
+    upgrades = '[]'::jsonb,
+    upgrade_levels = '{}'::jsonb,
+    branches = '{}'::jsonb,
+    claimed_tiers = '[]'::jsonb,
+    prestige_level = coalesce(s.prestige_level, 0) + 1,
+    pro_barista_until_day = case when rem_pro >= 0 then 1 + rem_pro else 0 end,
+    rush_until_day = case when rem_rush >= 0 then 1 + rem_rush else 0 end,
+    rush_multiplier = case when rem_rush >= 0 then 4 else 1 end,
+    rush_cooldown_until_day = 0,
+    last_active_at = now(),
+    updated_at = now()
+  where user_id = uid
+  returning * into s;
+
+  perform set_config('eskopi.trusted_rpc', '0', true);
+
+  return jsonb_build_object(
+    'prestige_level', s.prestige_level,
+    'day', s.day,
+    'bcoin_balance', s.bcoin_balance,
+    'pro_barista_until_day', s.pro_barista_until_day,
+    'rush_until_day', s.rush_until_day,
+    'rush_multiplier', s.rush_multiplier
+  );
+end;
+$$;
+
+grant execute on function eskopi.claim_tier(integer) to authenticated;
+grant execute on function eskopi.perform_prestige() to authenticated;
+
+-- Migrasi kolom saldo & penjualan ke bigint (mencegah int4 overflow pada progresi 12 bulan)
 drop function if exists eskopi.get_leaderboard();
+alter table eskopi.saves
+  alter column bcoin_balance type bigint,
+  alter column total_cups_sold type bigint,
+  alter column total_profit type bigint;
+
+-- Leaderboard Es Kopi (diurutkan dari BCoin terbanyak & gelas terjual)
 create or replace function eskopi.get_leaderboard()
 returns table (
   username text,
-  bcoin_balance integer,
+  bcoin_balance bigint,
   day integer,
-  total_cups_sold integer,
+  total_cups_sold bigint,
   reputation numeric
 )
 language sql
