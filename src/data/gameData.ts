@@ -52,6 +52,18 @@ export interface Recipe {
   sugar: number;
 }
 
+export interface CoffeeMenuInfo {
+  id: string;
+  name: string;
+  emoji: string;
+  unlockLocationId: string;
+  priceMultiplier: number;
+  extraHpp: number;
+  idealCold: { coffee: number; milk: number; sugar: number };
+  idealHot: { coffee: number; milk: number; sugar: number };
+  description: string;
+}
+
 export interface DailyNews {
   title: string;
   effectText: string;
@@ -399,6 +411,103 @@ export const CAREER_TIERS: CareerTier[] = [
   },
 ];
 
+export interface DailyStreakReward {
+  day: number;
+  baseBcoin: number;
+  beans: number;
+}
+
+export const DAILY_STREAK_REWARDS: DailyStreakReward[] = [
+  { day: 1, baseBcoin: 150, beans: 0 },
+  { day: 2, baseBcoin: 300, beans: 0 },
+  { day: 3, baseBcoin: 500, beans: 0 },
+  { day: 4, baseBcoin: 800, beans: 0 },
+  { day: 5, baseBcoin: 1200, beans: 0 },
+  { day: 6, baseBcoin: 2000, beans: 0 },
+  { day: 7, baseBcoin: 3500, beans: 5 },
+];
+
+export interface DailyQuestDef {
+  id: 'cups' | 'taps' | 'upgrades';
+  title: string;
+  emoji: string;
+  target: number;
+  baseBcoin: number;
+}
+
+export const DAILY_QUESTS: DailyQuestDef[] = [
+  { id: 'cups', title: 'Jual 100 gelas kopi hari ini', emoji: '☕', target: 100, baseBcoin: 350 },
+  { id: 'taps', title: 'Tap kedai 40x panggil pembeli', emoji: '👆', target: 40, baseBcoin: 250 },
+  { id: 'upgrades', title: 'Upgrade alat / cabang 2x', emoji: '⚡', target: 2, baseBcoin: 500 },
+];
+
+export interface AchievementDef {
+  id: string;
+  title: string;
+  description: string;
+  emoji: string;
+  rewardBeans: number;
+}
+
+export const ACHIEVEMENTS: AchievementDef[] = [
+  {
+    id: 'cups-10k',
+    title: 'Barista Berpengalaman',
+    description: 'Total 10.000 gelas terjual (akumulasi lintas Prestige)',
+    emoji: '☕',
+    rewardBeans: 5,
+  },
+  {
+    id: 'cups-100k',
+    title: 'Raja Seduh',
+    description: 'Total 100.000 gelas terjual (akumulasi lintas Prestige)',
+    emoji: '🔥',
+    rewardBeans: 15,
+  },
+  {
+    id: 'cups-1m',
+    title: 'Legenda Sejuta Gelas',
+    description: 'Total 1.000.000 gelas terjual (akumulasi lintas Prestige)',
+    emoji: '👑',
+    rewardBeans: 50,
+  },
+  {
+    id: 'secret-all',
+    title: 'Master Racikan',
+    description: 'Temukan seluruh 5 Resep Rahasia menu kopi',
+    emoji: '🌟',
+    rewardBeans: 10,
+  },
+  {
+    id: 'upgrade-all-max',
+    title: 'Peralatan Sultan',
+    description: 'Semua 4 upgrade peralatan mencapai Lv.10',
+    emoji: '🛠️',
+    rewardBeans: 20,
+  },
+  {
+    id: 'branch-all-max',
+    title: 'Kerajaan Franchise',
+    description: 'Semua 6 cabang franchise mencapai Lv.10',
+    emoji: '🏙️',
+    rewardBeans: 30,
+  },
+  {
+    id: 'prestige-1',
+    title: 'Babak Baru',
+    description: 'Mencapai Prestige Lv.1',
+    emoji: '✨',
+    rewardBeans: 10,
+  },
+  {
+    id: 'prestige-5',
+    title: 'Penguasa Kopi Nusantara',
+    description: 'Mencapai Prestige Lv.5',
+    emoji: '💎',
+    rewardBeans: 40,
+  },
+];
+
 export const DAILY_NEWS_POOL: DailyNews[] = [
   {
     title: 'Musim Hujan Tiba!',
@@ -457,15 +566,81 @@ export function getWeatherDemandForMode(weather: WeatherInfo, mode: ServeMode = 
   return mode === 'hot' ? weather.hotDemand : weather.coldDemand;
 }
 
-export function evaluateRecipeScore(recipe: Recipe): {
+export const COFFEE_MENUS: CoffeeMenuInfo[] = [
+  {
+    id: 'kopi-klasik',
+    name: 'Kopi Susu Klasik',
+    emoji: '☕',
+    unlockLocationId: 'residential',
+    priceMultiplier: 1.0,
+    extraHpp: 0,
+    idealCold: { coffee: 2, milk: 2, sugar: 2 },
+    idealHot: { coffee: 3, milk: 2, sugar: 2 },
+    description: 'Menu pembuka sejuta umat dengan margin seimbang.',
+  },
+  {
+    id: 'gula-aren',
+    name: 'Kopi Gula Aren',
+    emoji: '🍯',
+    unlockLocationId: 'park',
+    priceMultiplier: 1.25,
+    extraHpp: 1,
+    idealCold: { coffee: 2, milk: 2, sugar: 3 },
+    idealHot: { coffee: 3, milk: 2, sugar: 3 },
+    description: 'Racikan manis legit favorit pengunjung Taman Kota (+25% harga ideal).',
+  },
+  {
+    id: 'caramel-macchiato',
+    name: 'Caramel Macchiato',
+    emoji: '🍮',
+    unlockLocationId: 'office',
+    priceMultiplier: 1.55,
+    extraHpp: 2,
+    idealCold: { coffee: 3, milk: 3, sugar: 3 },
+    idealHot: { coffee: 3, milk: 3, sugar: 2 },
+    description: 'Menu creamy andalan pekerja kantoran (+55% harga ideal).',
+  },
+  {
+    id: 'cold-brew',
+    name: 'Cold Brew Reserve',
+    emoji: '🧊',
+    unlockLocationId: 'mall',
+    priceMultiplier: 1.9,
+    extraHpp: 3,
+    idealCold: { coffee: 4, milk: 1, sugar: 1 },
+    idealHot: { coffee: 4, milk: 2, sugar: 1 },
+    description: 'Kopi bold premium pengunjung Mall (+90% harga ideal).',
+  },
+  {
+    id: 'matcha-espresso',
+    name: 'Matcha Espresso Fusion',
+    emoji: '🍵',
+    unlockLocationId: 'smallstore',
+    priceMultiplier: 2.35,
+    extraHpp: 5,
+    idealCold: { coffee: 3, milk: 4, sugar: 2 },
+    idealHot: { coffee: 4, milk: 3, sugar: 2 },
+    description: 'Menu signature kelas atas (+135% harga ideal).',
+  },
+];
+
+export function getCoffeeMenu(menuId: string | undefined): CoffeeMenuInfo {
+  return COFFEE_MENUS.find((m) => m.id === menuId) ?? COFFEE_MENUS[0];
+}
+
+export function evaluateRecipeScore(
+  recipe: Recipe,
+  menuId?: string
+): {
   score: number;
   label: string;
 } {
   const mode: ServeMode = recipe.mode ?? 'cold';
-  const idealCoffee = mode === 'hot' ? 3 : 2;
-  const coffeeDiff = Math.abs(recipe.coffee - idealCoffee);
-  const milkDiff = Math.abs(recipe.milk - 2);
-  const sugarDiff = Math.abs(recipe.sugar - 2);
+  const menu = getCoffeeMenu(menuId);
+  const ideal = mode === 'hot' ? menu.idealHot : menu.idealCold;
+  const coffeeDiff = Math.abs(recipe.coffee - ideal.coffee);
+  const milkDiff = Math.abs(recipe.milk - ideal.milk);
+  const sugarDiff = Math.abs(recipe.sugar - ideal.sugar);
 
   const penalty = coffeeDiff * 0.14 + milkDiff * 0.12 + sugarDiff * 0.12;
   const score = Math.max(0.25, Math.min(1.15, 1.08 - penalty));

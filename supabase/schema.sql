@@ -14,6 +14,8 @@ create table if not exists eskopi.saves (
   popularity numeric not null default 15,
   location_id text not null default 'residential',
   unlocked_locations jsonb not null default '["residential"]'::jsonb,
+  active_menu_id text not null default 'kopi-klasik',
+  discovered_recipes jsonb not null default '[]'::jsonb,
   ingredients jsonb not null default '{"coffee": 12, "milk": 12, "sugar": 16, "cups": 20}'::jsonb,
   recipe jsonb not null default '{"coffee": 2, "milk": 2, "sugar": 2}'::jsonb,
   price_per_cup integer not null default 9,
@@ -21,12 +23,16 @@ create table if not exists eskopi.saves (
   upgrade_levels jsonb not null default '{}'::jsonb,
   branches jsonb not null default '{}'::jsonb,
   claimed_tiers jsonb not null default '[]'::jsonb,
+  claimed_achievements jsonb not null default '[]'::jsonb,
   prestige_level integer not null default 0,
   pro_barista_until_day integer not null default 0,
   income_boost_until timestamptz,
   rush_until_day integer not null default 0,
   rush_multiplier integer not null default 1,
   rush_cooldown_until_day integer not null default 0,
+  daily_streak integer not null default 0,
+  last_checkin_date date,
+  daily_state jsonb not null default '{}'::jsonb,
   last_active_at timestamptz not null default now(),
   total_cups_sold integer not null default 0,
   total_profit integer not null default 0,
@@ -67,15 +73,21 @@ $$;
 alter table eskopi.saves add column if not exists beans_balance integer not null default 0;
 alter table eskopi.saves add column if not exists bcoin_balance integer not null default 150;
 alter table eskopi.saves add column if not exists unlocked_locations jsonb not null default '["residential"]'::jsonb;
+alter table eskopi.saves add column if not exists active_menu_id text not null default 'kopi-klasik';
+alter table eskopi.saves add column if not exists discovered_recipes jsonb not null default '[]'::jsonb;
 alter table eskopi.saves add column if not exists upgrade_levels jsonb not null default '{}'::jsonb;
 alter table eskopi.saves add column if not exists branches jsonb not null default '{}'::jsonb;
 alter table eskopi.saves add column if not exists claimed_tiers jsonb not null default '[]'::jsonb;
+alter table eskopi.saves add column if not exists claimed_achievements jsonb not null default '[]'::jsonb;
 alter table eskopi.saves add column if not exists prestige_level integer not null default 0;
 alter table eskopi.saves add column if not exists pro_barista_until_day integer not null default 0;
 alter table eskopi.saves add column if not exists income_boost_until timestamptz;
 alter table eskopi.saves add column if not exists rush_until_day integer not null default 0;
 alter table eskopi.saves add column if not exists rush_multiplier integer not null default 1;
 alter table eskopi.saves add column if not exists rush_cooldown_until_day integer not null default 0;
+alter table eskopi.saves add column if not exists daily_streak integer not null default 0;
+alter table eskopi.saves add column if not exists last_checkin_date date;
+alter table eskopi.saves add column if not exists daily_state jsonb not null default '{}'::jsonb;
 alter table eskopi.saves add column if not exists last_active_at timestamptz not null default now();
 
 -- Migrasi lokasi lama `roadside` -> `smallstore`

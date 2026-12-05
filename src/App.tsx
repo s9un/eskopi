@@ -23,10 +23,15 @@ import { SaweriaModal } from './components/SaweriaModal';
 import { StandScene, type SimEventBubble } from './components/StandScene';
 import { UsernameModal } from './components/UsernameModal';
 import {
+  ACHIEVEMENTS,
   BRANCHES,
   CAREER_TIERS,
+  COFFEE_MENUS,
+  DAILY_QUESTS,
+  DAILY_STREAK_REWARDS,
   evaluateRecipeScore,
   getBranchCost,
+  getCoffeeMenu,
   getTotalBranchIncomePerMin,
   getUpgradeCost,
   getWeatherDemandForMode,
@@ -36,6 +41,7 @@ import {
   rollDailyNews,
   rollWeather,
   UPGRADES,
+  type AchievementDef,
   type CareerTier,
   type DailyNews,
   type Recipe,
@@ -60,7 +66,16 @@ const PRO_BARISTA_COST_BEANS = 20;
 const PRO_BARISTA_DAYS = 180;
 
 type PrepTab = 'recipe' | 'location' | 'upgrades' | 'beans';
-type ExpansionSubTab = 'upgrade' | 'branch' | 'career';
+type ExpansionSubTab = 'upgrade' | 'branch' | 'daily' | 'career';
+
+interface DailyQuestState {
+  date: string;
+  cups: number;
+  taps: number;
+  upgrades: number;
+  claimedIds: string[];
+  bonusClaimed: boolean;
+}
 
 interface OfflineReport {
   seconds: number;
@@ -83,21 +98,82 @@ interface SaveState {
   popularity: number;
   locationId: string;
   unlockedLocations: string[];
+  activeMenuId: string;
+  discoveredRecipes: string[];
   recipe: Recipe;
   pricePerCup: number;
   upgrades: string[];
   upgradeLevels: Record<string, number>;
   branches: Record<string, number>;
   claimedTiers: number[];
+  claimedAchievements: string[];
   prestigeLevel: number;
   proBaristaUntilDay: number;
   incomeBoostUntil: string | null;
   rushUntilDay: number;
   rushMultiplier: number;
   rushCooldownUntilDay: number;
+  dailyStreak: number;
+  lastCheckinDate: string | null;
+  dailyState: DailyQuestState;
   lastActiveAt: string;
   totalCupsSold: number;
   totalProfit: number;
+}
+
+function sanitizeDiscoveredRecipes(raw: string[] | null | undefined): string[] {
+  const valid = new Set(COFFEE_MENUS.map((m) => m.id));
+  const out = new Set<string>();
+  for (const id of raw ?? []) {
+    if (valid.has(id)) out.add(id);
+  }
+  return Array.from(out);
+}
+
+function isExactSignatureRecipe(recipe: Recipe, menuId: string): boolean {
+  const menu = getCoffeeMenu(menuId);
+  const ideal = recipe.mode === 'hot' ? menu.idealHot : menu.idealCold;
+  return (
+    recipe.coffee === ideal.coffee &&
+    recipe.milk === ideal.milk &&
+    recipe.sugar === ideal.sugar
+  );
+}
+
+function getWibDateString(offsetDays = 0): string {
+  const target = new Date(Date.now() + offsetDays * 86_400_000);
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(target);
+}
+
+function createEmptyDailyState(date = getWibDateString()): DailyQuestState {
+  return {
+    date,
+    cups: 0,
+    taps: 0,
+    upgrades: 0,
+    claimedIds: [],
+    bonusClaimed: false,
+  };
+}
+
+function sanitizeDailyState(raw: Partial<DailyQuestState> | null | undefined): DailyQuestState {
+  const today = getWibDateString();
+  if (!raw || raw.date !== today) {
+    return createEmptyDailyState(today);
+  }
+  return {
+    date: today,
+    cups: Math.max(0, Number(raw.cups ?? 0)),
+    taps: Math.max(0, Number(raw.taps ?? 0)),
+    upgrades: Math.max(0, Number(raw.upgrades ?? 0)),
+    claimedIds: Array.isArray(raw.claimedIds) ? raw.claimedIds : [],
+    bonusClaimed: Boolean(raw.bonusClaimed),
+  };
 }
 
 const DEFAULT_SAVE: SaveState = {
@@ -108,18 +184,24 @@ const DEFAULT_SAVE: SaveState = {
   popularity: 15,
   locationId: 'residential',
   unlockedLocations: ['residential'],
+  activeMenuId: 'kopi-klasik',
+  discoveredRecipes: [],
   recipe: { mode: 'cold', coffee: 2, milk: 2, sugar: 2 },
   pricePerCup: 9,
   upgrades: [],
   upgradeLevels: {},
   branches: {},
   claimedTiers: [],
+  claimedAchievements: [],
   prestigeLevel: 0,
   proBaristaUntilDay: 0,
   incomeBoostUntil: null,
   rushUntilDay: 0,
   rushMultiplier: 1,
   rushCooldownUntilDay: 0,
+  dailyStreak: 0,
+  lastCheckinDate: null,
+  dailyState: createEmptyDailyState(),
   lastActiveAt: new Date().toISOString(),
   totalCupsSold: 0,
   totalProfit: 0,
@@ -170,8 +252,8 @@ function getUpgradeLevel(s: SaveState, id: string): number {
   return Math.max(s.upgradeLevels?.[id] ?? 0, s.upgrades.includes(id) ? 1 : 0);
 }
 
-function getRecipeCostPerCup(recipe: Recipe, coolerLevel: number): number {
-  const rawCost = recipe.coffee * 1 + recipe.milk * 0.5 + recipe.sugar * 0.5 + 0.5;
+function getRecipeCostPerCup(recipe: Recipe, coolerLevel: number, extraHpp = 0): number {
+  const rawCost = recipe.coffee * 1 + recipe.milk * 0.5 + recipe.sugar * 0.5 + 0.5 + extraHpp;
   const discountRate = Math.min(0.4, coolerLevel * 0.04);
   return Math.max(1, Math.round(rawCost * (1 - discountRate)));
 }
@@ -207,8 +289,11 @@ export function App() {
             parsed.unlockedLocations,
             sanitizeLocationId(parsed.locationId)
           ),
+          activeMenuId: String(parsed.activeMenuId ?? 'kopi-klasik'),
+          discoveredRecipes: sanitizeDiscoveredRecipes(parsed.discoveredRecipes),
           recipe: sanitizeRecipe(parsed.recipe),
           upgradeLevels: sanitizeUpgradeLevels(parsed.upgradeLevels, parsed.upgrades),
+          dailyState: sanitizeDailyState(parsed.dailyState),
         };
       }
     } catch {
@@ -280,6 +365,8 @@ export function App() {
     () => LOCATIONS.find((l) => l.id === save.locationId) ?? LOCATIONS[0],
     [save.locationId]
   );
+  const activeMenu = useMemo(() => getCoffeeMenu(save.activeMenuId), [save.activeMenuId]);
+  const idealMenuPrice = Math.round(activeLocation.idealPrice * activeMenu.priceMultiplier);
 
   const serveMode: ServeMode = save.recipe.mode ?? 'cold';
   const hasProBarista = save.proBaristaUntilDay >= save.day;
@@ -291,7 +378,10 @@ export function App() {
     save.rushCooldownUntilDay >= save.day ? save.rushCooldownUntilDay - save.day + 1 : 0;
   const rushBuyFactor =
     activeRushMultiplier === 4 ? 2.25 : activeRushMultiplier === 2 ? 1.5 : 1;
-  const recipeEval = useMemo(() => evaluateRecipeScore(save.recipe), [save.recipe]);
+  const recipeEval = useMemo(
+    () => evaluateRecipeScore(save.recipe, save.activeMenuId),
+    [save.recipe, save.activeMenuId]
+  );
   const rawWeatherDemand = useMemo(
     () => getWeatherDemandForMode(weather, serveMode),
     [weather, serveMode]
@@ -304,6 +394,22 @@ export function App() {
         : rawWeatherDemand,
     [activeLocation.id, rawWeatherDemand]
   );
+  const todayWib = getWibDateString();
+  const activeDaily = sanitizeDailyState(save.dailyState);
+  const canClaimCheckin = save.lastCheckinDate !== todayWib;
+  const yesterdayWib = getWibDateString(-1);
+  const effectiveStreak =
+    save.lastCheckinDate === todayWib || save.lastCheckinDate === yesterdayWib
+      ? save.dailyStreak
+      : 0;
+  const nextCheckinDay = (effectiveStreak % 7) + 1;
+  const dailyReadyCount =
+    (canClaimCheckin ? 1 : 0) +
+    DAILY_QUESTS.filter(
+      (q) => activeDaily[q.id] >= q.target && !activeDaily.claimedIds.includes(q.id)
+    ).length +
+    (activeDaily.claimedIds.length === DAILY_QUESTS.length && !activeDaily.bonusClaimed ? 1 : 0);
+
   const coolerLevel = getUpgradeLevel(save, 'cooler');
   const espressoLevel = getUpgradeLevel(save, 'espresso');
   const promoLevel = getUpgradeLevel(save, 'promo');
@@ -316,9 +422,10 @@ export function App() {
     const rushBonus = activeRushMultiplier === 4 ? 1.8 : activeRushMultiplier === 2 ? 1.35 : 1;
     return effectiveWeatherDemand * promoBonus * canopyBonus * rushBonus;
   }, [effectiveWeatherDemand, promoLevel, canopyLevel, activeRushMultiplier]);
+  const signatureBonusMult = 1 + save.discoveredRecipes.length * 0.05;
   const cupCost = useMemo(
-    () => getRecipeCostPerCup(save.recipe, coolerLevel),
-    [save.recipe, coolerLevel]
+    () => getRecipeCostPerCup(save.recipe, coolerLevel, activeMenu.extraHpp),
+    [save.recipe, coolerLevel, activeMenu.extraHpp]
   );
   const prestigeMultiplier = 1 + save.prestigeLevel * 0.5;
   const branchIncomePerMin = useMemo(
@@ -355,18 +462,24 @@ export function App() {
           popularity: next.popularity,
           location_id: next.locationId,
           unlocked_locations: next.unlockedLocations,
+          active_menu_id: next.activeMenuId,
+          discovered_recipes: next.discoveredRecipes,
           recipe: next.recipe,
           price_per_cup: next.pricePerCup,
           upgrades: next.upgrades,
           upgrade_levels: next.upgradeLevels,
           branches: next.branches,
           claimed_tiers: next.claimedTiers,
+          claimed_achievements: next.claimedAchievements,
           prestige_level: next.prestigeLevel,
           pro_barista_until_day: next.proBaristaUntilDay,
           income_boost_until: next.incomeBoostUntil,
           rush_until_day: next.rushUntilDay,
           rush_multiplier: next.rushMultiplier,
           rush_cooldown_until_day: next.rushCooldownUntilDay,
+          daily_streak: next.dailyStreak,
+          last_checkin_date: next.lastCheckinDate,
+          daily_state: next.dailyState,
           last_active_at: next.lastActiveAt,
           total_cups_sold: next.totalCupsSold,
           total_profit: next.totalProfit,
@@ -395,11 +508,13 @@ export function App() {
     }
 
     const loc = LOCATIONS.find((l) => l.id === loaded.locationId) ?? LOCATIONS[0];
+    const menu = getCoffeeMenu(loaded.activeMenuId);
     const mult = 1 + (loaded.prestigeLevel ?? 0) * 0.5;
+    const sigMult = 1 + sanitizeDiscoveredRecipes(loaded.discoveredRecipes).length * 0.05;
     const coolerLvl = getUpgradeLevel(loaded, 'cooler');
-    const hpp = getRecipeCostPerCup(loaded.recipe, coolerLvl);
-    const fairPrice = Math.min(loaded.pricePerCup, Math.round(loc.idealPrice * 1.15));
-    const netPerCup = Math.max(1, Math.round(fairPrice * mult) - hpp);
+    const hpp = getRecipeCostPerCup(loaded.recipe, coolerLvl, menu.extraHpp);
+    const fairPrice = Math.min(loaded.pricePerCup, Math.round(loc.idealPrice * menu.priceMultiplier * 1.15));
+    const netPerCup = Math.max(1, Math.round(fairPrice * mult * sigMult) - hpp);
     const branchPerMin = getTotalBranchIncomePerMin(loaded.branches ?? {}) * mult;
     const shopPerMin = Math.max(4, Math.round(loc.baseCustomers * 0.35 * netPerCup));
     const bcoinEarned = Math.floor(((branchPerMin + shopPerMin) / 60) * elapsed * 0.45);
@@ -461,6 +576,10 @@ export function App() {
             cloudSave.unlocked_locations as string[] | null | undefined,
             sanitizeLocationId(String(cloudSave.location_id ?? 'residential'))
           ),
+          activeMenuId: String(cloudSave.active_menu_id ?? 'kopi-klasik'),
+          discoveredRecipes: sanitizeDiscoveredRecipes(
+            cloudSave.discovered_recipes as string[] | null | undefined
+          ),
           recipe: sanitizeRecipe(cloudSave.recipe as Partial<Recipe>),
           pricePerCup: Number(cloudSave.price_per_cup ?? 9),
           upgrades: (cloudSave.upgrades as string[]) ?? [],
@@ -470,12 +589,18 @@ export function App() {
           ),
           branches: (cloudSave.branches as Record<string, number>) ?? {},
           claimedTiers: (cloudSave.claimed_tiers as number[]) ?? [],
+          claimedAchievements: Array.isArray(cloudSave.claimed_achievements)
+            ? (cloudSave.claimed_achievements as string[])
+            : [],
           prestigeLevel: Number(cloudSave.prestige_level ?? 0),
           proBaristaUntilDay: Number(cloudSave.pro_barista_until_day ?? 0),
           incomeBoostUntil: cloudSave.income_boost_until ? String(cloudSave.income_boost_until) : null,
           rushUntilDay: Number(cloudSave.rush_until_day ?? 0),
           rushMultiplier: Number(cloudSave.rush_multiplier ?? 1),
           rushCooldownUntilDay: Number(cloudSave.rush_cooldown_until_day ?? 0),
+          dailyStreak: Number(cloudSave.daily_streak ?? 0),
+          lastCheckinDate: cloudSave.last_checkin_date ? String(cloudSave.last_checkin_date) : null,
+          dailyState: sanitizeDailyState(cloudSave.daily_state as Partial<DailyQuestState>),
           lastActiveAt: String(cloudSave.last_active_at ?? cloudSave.updated_at ?? new Date().toISOString()),
           totalCupsSold: Number(cloudSave.total_cups_sold ?? 0),
           totalProfit: Number(cloudSave.total_profit ?? 0),
@@ -600,10 +725,29 @@ export function App() {
     activeRushMultiplier,
   ]);
 
+  const activeIncomeBoostMult = incomeBoostSecLeft > 0 ? 2 : 1;
+  const shopNetPerMin = useMemo(() => {
+    const netPerCup = Math.max(
+      1,
+      Math.round(save.pricePerCup * prestigeMultiplier * activeIncomeBoostMult * signatureBonusMult) -
+        cupCost
+    );
+    return Math.round((60 / serveIntervalSec) * netPerCup);
+  }, [
+    save.pricePerCup,
+    prestigeMultiplier,
+    activeIncomeBoostMult,
+    signatureBonusMult,
+    cupCost,
+    serveIntervalSec,
+  ]);
+  const totalNetPerMin = shopNetPerMin + branchIncomePerMin * activeIncomeBoostMult;
+
   // Called by StandScene ONLY when an actual customer character is standing at slot 0
   const serveOneCustomer = useCallback(() => {
     const s = saveRef.current;
     const loc = LOCATIONS.find((l) => l.id === s.locationId) ?? LOCATIONS[0];
+    const menu = getCoffeeMenu(s.activeMenuId);
     const mode: ServeMode = s.recipe.mode ?? 'cold';
     const incomeMult = incomeBoostRef.current > 0 ? 2 : 1;
     const mult = (1 + s.prestigeLevel * 0.5) * incomeMult;
@@ -617,7 +761,7 @@ export function App() {
     let popDelta = 0;
 
     const maxWilling =
-      loc.idealPrice * (1 + canopyLvl * 0.05) * (0.95 + s.reputation / 200);
+      loc.idealPrice * menu.priceMultiplier * (1 + canopyLvl * 0.05) * (0.95 + s.reputation / 200);
     const priceOk = s.pricePerCup <= maxWilling * (0.95 + Math.random() * 0.4);
     const queueSkip = espressoLvl === 0 && Math.random() < 0.09;
 
@@ -628,11 +772,12 @@ export function App() {
       repDelta = -0.2;
       setBubbles([{ id: bubbleIdRef.current++, text: '😠 Kemahalan!', positive: false }]);
     } else {
-      const hpp = getRecipeCostPerCup(s.recipe, coolerLvl);
-      const gross = Math.round(s.pricePerCup * mult);
+      const hpp = getRecipeCostPerCup(s.recipe, coolerLvl, menu.extraHpp);
+      const sigMult = 1 + sanitizeDiscoveredRecipes(s.discoveredRecipes).length * 0.05;
+      const gross = Math.round(s.pricePerCup * mult * sigMult);
       earnedFromCup = Math.max(1, gross - hpp);
       cupSold = 1;
-      const evalRes = evaluateRecipeScore(s.recipe);
+      const evalRes = evaluateRecipeScore(s.recipe, s.activeMenuId);
       const isHappy = evalRes.score >= 0.78 && Math.random() < evalRes.score;
       repDelta = isHappy ? 0.3 : 0.1;
       popDelta = 0.2;
@@ -648,15 +793,29 @@ export function App() {
       ]);
     }
 
-    setSave((curr) => ({
-      ...curr,
-      bcoinBalance: Math.max(0, curr.bcoinBalance + earnedFromCup),
-      reputation: Math.max(5, Math.min(100, Math.round((curr.reputation + repDelta) * 10) / 10)),
-      popularity: Math.max(5, Math.min(100, Math.round((curr.popularity + popDelta) * 10) / 10)),
-      totalCupsSold: curr.totalCupsSold + cupSold,
-      totalProfit: curr.totalProfit + earnedFromCup,
-      lastActiveAt: new Date().toISOString(),
-    }));
+    setSave((curr) => {
+      const ds = sanitizeDailyState(curr.dailyState);
+      return {
+        ...curr,
+        bcoinBalance: Math.max(0, curr.bcoinBalance + earnedFromCup),
+        reputation: Math.max(5, Math.min(100, Math.round((curr.reputation + repDelta) * 10) / 10)),
+        popularity: Math.max(5, Math.min(100, Math.round((curr.popularity + popDelta) * 10) / 10)),
+        totalCupsSold: curr.totalCupsSold + cupSold,
+        totalProfit: curr.totalProfit + earnedFromCup,
+        dailyState: cupSold > 0 ? { ...ds, cups: ds.cups + cupSold } : ds,
+        lastActiveAt: new Date().toISOString(),
+      };
+    });
+  }, []);
+
+  const handleSceneTapRecord = useCallback(() => {
+    setSave((curr) => {
+      const ds = sanitizeDailyState(curr.dailyState);
+      return {
+        ...curr,
+        dailyState: { ...ds, taps: ds.taps + 1 },
+      };
+    });
   }, []);
 
   // REAL-TIME IDLE GAME LOOP (1-second heartbeat for day cycle & branch passive income)
@@ -804,11 +963,13 @@ export function App() {
       return;
     }
     const nextLvl = currLvl + 1;
+    const ds = sanitizeDailyState(save.dailyState);
     const next: SaveState = {
       ...save,
       bcoinBalance: save.bcoinBalance - cost,
       upgrades: save.upgrades.includes(id) ? save.upgrades : [...save.upgrades, id],
       upgradeLevels: { ...save.upgradeLevels, [id]: nextLvl },
+      dailyState: { ...ds, upgrades: ds.upgrades + 1 },
     };
     setSave(next);
     persistCloudSave(next, user);
@@ -830,10 +991,12 @@ export function App() {
       setStatusMsg(`BCoin tidak cukup! Butuh ${cost.toLocaleString()} BCoin.`);
       return;
     }
+    const ds = sanitizeDailyState(save.dailyState);
     const next: SaveState = {
       ...save,
       bcoinBalance: save.bcoinBalance - cost,
       branches: { ...save.branches, [branchId]: currLvl + 1 },
+      dailyState: { ...ds, upgrades: ds.upgrades + 1 },
     };
     setSave(next);
     persistCloudSave(next, user);
@@ -866,6 +1029,92 @@ export function App() {
     if (t.isEndGame) setShowVictoryModal(true);
   };
 
+  const claimDailyCheckin = () => {
+    const today = getWibDateString();
+    if (save.lastCheckinDate === today) return;
+    const reward = DAILY_STREAK_REWARDS[nextCheckinDay - 1];
+    const bcoinGain = Math.round(reward.baseBcoin * activeLocation.level * prestigeMultiplier);
+    const newStreak = effectiveStreak + 1;
+    const next: SaveState = {
+      ...save,
+      bcoinBalance: save.bcoinBalance + bcoinGain,
+      beansBalance: save.beansBalance + reward.beans,
+      dailyStreak: newStreak,
+      lastCheckinDate: today,
+    };
+    setSave(next);
+    persistCloudSave(next, user);
+    setStatusMsg(
+      reward.beans > 0
+        ? `🎁 Absen Hari ke-${nextCheckinDay}! +${bcoinGain.toLocaleString()} BC & +${reward.beans} BEANS!`
+        : `🎁 Absen Hari ke-${nextCheckinDay}! +${bcoinGain.toLocaleString()} BC!`
+    );
+  };
+
+  const claimDailyQuest = (questId: 'cups' | 'taps' | 'upgrades') => {
+    const q = DAILY_QUESTS.find((item) => item.id === questId);
+    if (!q) return;
+    const ds = sanitizeDailyState(save.dailyState);
+    if (ds.claimedIds.includes(questId) || ds[questId] < q.target) return;
+    const bcoinGain = Math.round(q.baseBcoin * activeLocation.level * prestigeMultiplier);
+    const next: SaveState = {
+      ...save,
+      bcoinBalance: save.bcoinBalance + bcoinGain,
+      dailyState: { ...ds, claimedIds: [...ds.claimedIds, questId] },
+    };
+    setSave(next);
+    persistCloudSave(next, user);
+    setStatusMsg(`✅ Misi Harian selesai! +${bcoinGain.toLocaleString()} BC!`);
+  };
+
+  const claimDailyBonus = () => {
+    const ds = sanitizeDailyState(save.dailyState);
+    if (ds.bonusClaimed || ds.claimedIds.length < DAILY_QUESTS.length) return;
+    const next: SaveState = {
+      ...save,
+      beansBalance: save.beansBalance + 2,
+      dailyState: { ...ds, bonusClaimed: true },
+    };
+    setSave(next);
+    persistCloudSave(next, user);
+    setStatusMsg('💎 Bonus Sapu Bersih Harian: +2 BEANS!');
+  };
+
+  const isAchievementMet = (id: string): boolean => {
+    switch (id) {
+      case 'cups-10k':
+        return save.totalCupsSold >= 10000;
+      case 'cups-100k':
+        return save.totalCupsSold >= 100000;
+      case 'cups-1m':
+        return save.totalCupsSold >= 1000000;
+      case 'secret-all':
+        return save.discoveredRecipes.length >= COFFEE_MENUS.length;
+      case 'upgrade-all-max':
+        return UPGRADES.every((u) => getUpgradeLevel(save, u.id) >= MAX_UPGRADE_LEVEL);
+      case 'branch-all-max':
+        return BRANCHES.every((b) => (save.branches[b.id] ?? 0) >= MAX_BRANCH_LEVEL);
+      case 'prestige-1':
+        return save.prestigeLevel >= 1;
+      case 'prestige-5':
+        return save.prestigeLevel >= 5;
+      default:
+        return false;
+    }
+  };
+
+  const claimAchievement = (ach: AchievementDef) => {
+    if (save.claimedAchievements.includes(ach.id) || !isAchievementMet(ach.id)) return;
+    const next: SaveState = {
+      ...save,
+      beansBalance: save.beansBalance + ach.rewardBeans,
+      claimedAchievements: [...save.claimedAchievements, ach.id],
+    };
+    setSave(next);
+    persistCloudSave(next, user);
+    setStatusMsg(`🏅 Prestasi "${ach.title}" tercapai! +${ach.rewardBeans} BEANS!`);
+  };
+
   const handlePrestige = () => {
     if (!save.claimedTiers.includes(6)) return;
     const remainingProDays = save.proBaristaUntilDay >= save.day ? save.proBaristaUntilDay - save.day : -1;
@@ -874,6 +1123,11 @@ export function App() {
     const next: SaveState = {
       ...DEFAULT_SAVE,
       beansBalance: save.beansBalance,
+      discoveredRecipes: save.discoveredRecipes,
+      claimedAchievements: save.claimedAchievements,
+      dailyStreak: save.dailyStreak,
+      lastCheckinDate: save.lastCheckinDate,
+      dailyState: save.dailyState,
       proBaristaUntilDay: remainingProDays >= 0 ? 1 + remainingProDays : 0,
       rushUntilDay: remainingRushDays >= 0 ? 1 + remainingRushDays : 0,
       rushMultiplier: remainingRushDays >= 0 ? 4 : 1,
@@ -1146,6 +1400,7 @@ export function App() {
           locationId={save.locationId}
           serveMode={serveMode}
           upgrades={save.upgrades}
+          upgradeLevels={save.upgradeLevels}
           isSelling={true}
           progress={(daySec / DAY_DURATION_SEC) * 100}
           bubbles={bubbles}
@@ -1153,6 +1408,7 @@ export function App() {
           trafficMultiplier={effectiveTrafficMultiplier}
           buyInterestScore={buyInterestScore}
           onServeCustomer={serveOneCustomer}
+          onSceneTap={handleSceneTapRecord}
         />
 
         {/* Floating Pixel Top HUD */}
@@ -1190,8 +1446,12 @@ export function App() {
               </div>
             </div>
 
-            {(incomeBoostSecLeft > 0 || ownedBranchCount > 0) && (
+            {(incomeBoostSecLeft > 0 || ownedBranchCount > 0 || totalNetPerMin > 0) && (
               <div className="flex flex-wrap items-center gap-1.5">
+                <div className="pixel-panel flex w-fit items-center gap-1 bg-[#1a1412]/95 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                  <span>📈 ~{totalNetPerMin.toLocaleString()} BC/mnt</span>
+                </div>
+
                 {incomeBoostSecLeft > 0 && (
                   <div className="pixel-panel flex w-fit items-center gap-1 bg-purple-950/95 px-2 py-0.5 text-[10px] font-bold text-purple-200">
                     <Zap className="h-3 w-3 text-amber-300" />
@@ -1201,9 +1461,7 @@ export function App() {
 
                 {ownedBranchCount > 0 && (
                   <div className="pixel-panel flex w-fit items-center gap-1 bg-[#1a1412]/95 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
-                    <span>
-                      🏪 {ownedBranchCount} (+{branchIncomePerMin.toLocaleString()} BC/mnt)
-                    </span>
+                    <span>🏪 {ownedBranchCount}</span>
                   </div>
                 )}
               </div>
@@ -1272,7 +1530,71 @@ export function App() {
         <div className="flex-1 overflow-y-auto p-3">
           {prepTab === 'recipe' && (
             <div className="mx-auto max-w-md space-y-2.5">
-              {/* Hot vs Cold Mode + Auto Switch */}
+              {/* Varian Menu Kopi */}
+              <div className="pixel-panel bg-[#2a201b] p-3">
+                <div className="mb-2 flex items-center justify-between text-xs">
+                  <span className="font-bold text-white">📋 Varian Menu Kopi</span>
+                  <span className="text-[10px] text-amber-300">
+                    {activeMenu.emoji} {activeMenu.name} ({activeMenu.priceMultiplier}x harga)
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  {COFFEE_MENUS.map((m) => {
+                    const unlocked = save.unlockedLocations.includes(m.unlockLocationId);
+                    const isSelected = save.activeMenuId === m.id;
+                    const reqLoc = LOCATIONS.find((l) => l.id === m.unlockLocationId);
+                    return (
+                      <button
+                        key={m.id}
+                        disabled={!unlocked}
+                        onClick={() =>
+                          setSave((s) => {
+                            const nextMenuId = m.id;
+                            const discovered =
+                              isExactSignatureRecipe(s.recipe, nextMenuId) &&
+                              !s.discoveredRecipes.includes(nextMenuId)
+                                ? [...s.discoveredRecipes, nextMenuId]
+                                : s.discoveredRecipes;
+                            if (discovered.length > s.discoveredRecipes.length) {
+                              setStatusMsg(
+                                `🌟 Resep Rahasia "${m.name}" ditemukan! Bonus permanen +5% laba!`
+                              );
+                            }
+                            return {
+                              ...s,
+                              activeMenuId: nextMenuId,
+                              discoveredRecipes: discovered,
+                            };
+                          })
+                        }
+                        className={`pixel-panel px-2.5 py-2 text-left transition ${
+                          isSelected
+                            ? 'border-amber-400 bg-amber-500/20 text-white'
+                            : unlocked
+                              ? 'bg-[#1a1412] text-slate-200 hover:bg-[#241b17]'
+                              : 'bg-[#140f0d] text-slate-500'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[11px] font-bold">
+                            {m.emoji} {m.name}
+                          </span>
+                          <span className="text-[10px] font-bold text-emerald-300">
+                            {m.priceMultiplier}x
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-[10px] text-slate-400">
+                          {unlocked
+                            ? m.description
+                            : `🔒 Unlock ${reqLoc?.name ?? m.unlockLocationId} dulu`}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Hot vs Cold Mode + Barista Pro */}
               <div className="pixel-panel bg-[#2a201b] p-3">
                 <div className="mb-2 flex items-center justify-between text-xs">
                   <span className="font-bold text-white">
@@ -1314,8 +1636,42 @@ export function App() {
               </div>
 
               <div className="pixel-panel flex items-center justify-between bg-[#2a201b] px-4 py-2 text-xs">
-                <span className="text-slate-300">Kualitas Racikan:</span>
-                <span className="font-bold text-amber-300">{recipeEval.label}</span>
+                <div>
+                  <span className="text-slate-300">Kualitas Racikan: </span>
+                  <strong className="text-amber-300">{recipeEval.label}</strong>
+                </div>
+                <span className="text-[11px] font-bold text-emerald-300">
+                  📈 ~{totalNetPerMin.toLocaleString()} BC/mnt
+                </span>
+              </div>
+
+              {/* Koleksi Resep Rahasia */}
+              <div className="pixel-panel bg-[#2a201b] px-3 py-2">
+                <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                  <span className="font-bold text-amber-200">
+                    🌟 Resep Rahasia ({save.discoveredRecipes.length}/{COFFEE_MENUS.length})
+                  </span>
+                  <span className="font-bold text-emerald-300">
+                    +{save.discoveredRecipes.length * 5}% Laba Permanen
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {COFFEE_MENUS.map((m) => {
+                    const found = save.discoveredRecipes.includes(m.id);
+                    return (
+                      <span
+                        key={m.id}
+                        className={`pixel-panel px-2 py-0.5 text-[10px] font-bold ${
+                          found
+                            ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                            : 'bg-[#140f0d] text-slate-500'
+                        }`}
+                      >
+                        {found ? `${m.emoji} ${m.name}` : '❓ ???'}
+                      </span>
+                    );
+                  })}
+                </div>
               </div>
 
               {[
@@ -1331,10 +1687,28 @@ export function App() {
                   <div className="flex items-center gap-3">
                     <button
                       onClick={() =>
-                        setSave((s) => ({
-                          ...s,
-                          recipe: { ...s.recipe, [r.key]: Math.max(r.min, s.recipe[r.key] - 1) },
-                        }))
+                        setSave((s) => {
+                          const nextRecipe = {
+                            ...s.recipe,
+                            [r.key]: Math.max(r.min, s.recipe[r.key] - 1),
+                          };
+                          const foundNow =
+                            isExactSignatureRecipe(nextRecipe, s.activeMenuId) &&
+                            !s.discoveredRecipes.includes(s.activeMenuId);
+                          if (foundNow) {
+                            const menuObj = getCoffeeMenu(s.activeMenuId);
+                            setStatusMsg(
+                              `🌟 Resep Rahasia "${menuObj.name}" ditemukan! Bonus permanen +5% laba!`
+                            );
+                          }
+                          return {
+                            ...s,
+                            recipe: nextRecipe,
+                            discoveredRecipes: foundNow
+                              ? [...s.discoveredRecipes, s.activeMenuId]
+                              : s.discoveredRecipes,
+                          };
+                        })
                       }
                       className="pixel-btn h-8 w-8 bg-[#1a1412] font-bold text-white"
                     >
@@ -1345,10 +1719,28 @@ export function App() {
                     </span>
                     <button
                       onClick={() =>
-                        setSave((s) => ({
-                          ...s,
-                          recipe: { ...s.recipe, [r.key]: Math.min(r.max, s.recipe[r.key] + 1) },
-                        }))
+                        setSave((s) => {
+                          const nextRecipe = {
+                            ...s.recipe,
+                            [r.key]: Math.min(r.max, s.recipe[r.key] + 1),
+                          };
+                          const foundNow =
+                            isExactSignatureRecipe(nextRecipe, s.activeMenuId) &&
+                            !s.discoveredRecipes.includes(s.activeMenuId);
+                          if (foundNow) {
+                            const menuObj = getCoffeeMenu(s.activeMenuId);
+                            setStatusMsg(
+                              `🌟 Resep Rahasia "${menuObj.name}" ditemukan! Bonus permanen +5% laba!`
+                            );
+                          }
+                          return {
+                            ...s,
+                            recipe: nextRecipe,
+                            discoveredRecipes: foundNow
+                              ? [...s.discoveredRecipes, s.activeMenuId]
+                              : s.discoveredRecipes,
+                          };
+                        })
                       }
                       className="pixel-btn h-8 w-8 bg-[#1a1412] font-bold text-white"
                     >
@@ -1362,7 +1754,7 @@ export function App() {
                 <div>
                   <p className="text-xs font-bold text-white">💰 Harga Jual / Gelas</p>
                   <p className="text-[10px] text-slate-300">
-                    Saran {activeLocation.name}: ~{activeLocation.idealPrice} BC • HPP {cupCost} BC
+                    Saran {activeMenu.name}: ~{idealMenuPrice} BC • HPP {cupCost} BC
                     {coolerLevel > 0 ? ` (-${coolerLevel * 4}%)` : ''}
                   </p>
                 </div>
@@ -1377,7 +1769,7 @@ export function App() {
                     {save.pricePerCup} BC
                   </span>
                   <button
-                    onClick={() => setSave((s) => ({ ...s, pricePerCup: Math.min(45, s.pricePerCup + 1) }))}
+                    onClick={() => setSave((s) => ({ ...s, pricePerCup: Math.min(120, s.pricePerCup + 1) }))}
                     className="pixel-btn h-8 w-8 bg-[#1a1412] font-bold text-white"
                   >
                     +
@@ -1489,7 +1881,7 @@ export function App() {
 
           {prepTab === 'upgrades' && (
             <div className="space-y-3">
-              <div className="pixel-panel mx-auto grid max-w-md grid-cols-3 gap-1.5 bg-[#140f0d] p-1 text-[11px] font-bold">
+              <div className="pixel-panel mx-auto grid max-w-lg grid-cols-4 gap-1 bg-[#140f0d] p-1 text-[10px] font-bold">
                 <button
                   onClick={() => setExpSubTab('upgrade')}
                   className={`py-1.5 ${
@@ -1505,6 +1897,14 @@ export function App() {
                   }`}
                 >
                   🏪 Cabang ({ownedBranchCount})
+                </button>
+                <button
+                  onClick={() => setExpSubTab('daily')}
+                  className={`py-1.5 ${
+                    expSubTab === 'daily' ? 'bg-rose-400 text-slate-950' : 'text-slate-300'
+                  }`}
+                >
+                  📅 Harian {dailyReadyCount > 0 ? `(${dailyReadyCount})` : ''}
                 </button>
                 <button
                   onClick={() => setExpSubTab('career')}
@@ -1548,6 +1948,51 @@ export function App() {
                       </div>
                     );
                   })}
+
+                  {/* Prestasi Permanen Lintas Prestige */}
+                  <div className="mt-3 border-t border-white/10 pt-3">
+                    <p className="mb-2 text-xs font-bold text-cyan-300">
+                      🏅 Prestasi Permanen ({save.claimedAchievements.length}/{ACHIEVEMENTS.length})
+                    </p>
+                    <div className="space-y-2">
+                      {ACHIEVEMENTS.map((ach) => {
+                        const claimed = save.claimedAchievements.includes(ach.id);
+                        const ready = isAchievementMet(ach.id);
+                        return (
+                          <div
+                            key={ach.id}
+                            className={`pixel-panel flex items-center justify-between gap-2 p-3 ${
+                              claimed
+                                ? 'bg-emerald-950/40'
+                                : ready
+                                  ? 'bg-cyan-950/40'
+                                  : 'bg-[#2a201b]'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-white">
+                                {ach.emoji} {ach.title}
+                              </p>
+                              <p className="mt-0.5 text-[10px] text-slate-300">{ach.description}</p>
+                            </div>
+                            <button
+                              onClick={() => claimAchievement(ach)}
+                              disabled={claimed || !ready}
+                              className={`pixel-btn shrink-0 px-3 py-1.5 text-[11px] font-bold ${
+                                claimed
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : ready
+                                    ? 'bg-cyan-400 text-slate-950'
+                                    : 'bg-[#1a1412] text-slate-400'
+                              }`}
+                            >
+                              {claimed ? 'Selesai' : `+${ach.rewardBeans} 💎`}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -1603,6 +2048,139 @@ export function App() {
                         </div>
                       );
                     })}
+                  </div>
+                </div>
+              )}
+
+              {expSubTab === 'daily' && (
+                <div className="mx-auto max-w-2xl space-y-3">
+                  {/* Daily Login Streak (Hari 1-7) */}
+                  <div className="pixel-panel bg-[#2a201b] p-3">
+                    <div className="mb-2 flex items-center justify-between">
+                      <div>
+                        <p className="text-xs font-bold text-amber-300">
+                          📅 Absen Harian (Streak: {effectiveStreak} hari)
+                        </p>
+                        <p className="text-[10px] text-slate-300">
+                          Reset 00:00 WIB • Hari ke-7 berhadiah +5 BEANS!
+                        </p>
+                      </div>
+                      <button
+                        onClick={claimDailyCheckin}
+                        disabled={!canClaimCheckin}
+                        className={`pixel-btn px-3 py-1.5 text-[11px] font-bold ${
+                          canClaimCheckin
+                            ? 'bg-amber-400 text-slate-950'
+                            : 'bg-emerald-500/20 text-emerald-300'
+                        }`}
+                      >
+                        {canClaimCheckin ? `Klaim Hari ${nextCheckinDay}` : 'Sudah Absen'}
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-7 gap-1 text-center text-[10px]">
+                      {DAILY_STREAK_REWARDS.map((r) => {
+                        const cycleDone = effectiveStreak % 7;
+                        const isDone =
+                          (effectiveStreak > 0 && cycleDone === 0 && !canClaimCheckin) ||
+                          r.day <= cycleDone;
+                        const isToday = canClaimCheckin && r.day === nextCheckinDay;
+                        const bcoinAmt = Math.round(
+                          r.baseBcoin * activeLocation.level * prestigeMultiplier
+                        );
+                        return (
+                          <div
+                            key={r.day}
+                            className={`pixel-panel px-1 py-1.5 ${
+                              isDone
+                                ? 'bg-emerald-950/60 text-emerald-300'
+                                : isToday
+                                  ? 'border-amber-400 bg-amber-500/20 text-white'
+                                  : 'bg-[#140f0d] text-slate-400'
+                            }`}
+                          >
+                            <p className="font-bold">H{r.day}</p>
+                            <p className="mt-0.5 text-[9px]">{bcoinAmt} BC</p>
+                            {r.beans > 0 && (
+                              <p className="text-[9px] font-bold text-cyan-300">+{r.beans}💎</p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* 3 Misi Harian */}
+                  <div className="space-y-2">
+                    {DAILY_QUESTS.map((q) => {
+                      const prog = Math.min(q.target, activeDaily[q.id]);
+                      const claimed = activeDaily.claimedIds.includes(q.id);
+                      const ready = prog >= q.target && !claimed;
+                      const bcoinAmt = Math.round(
+                        q.baseBcoin * activeLocation.level * prestigeMultiplier
+                      );
+                      return (
+                        <div
+                          key={q.id}
+                          className="pixel-panel flex items-center justify-between gap-2 bg-[#2a201b] p-3"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-bold text-white">
+                              {q.emoji} {q.title}{' '}
+                              <span className="text-amber-300">
+                                ({prog}/{q.target})
+                              </span>
+                            </p>
+                            <div className="mt-1.5 h-2 overflow-hidden bg-[#140f0d]">
+                              <div
+                                className="h-full bg-emerald-400"
+                                style={{ width: `${Math.min(100, (prog / q.target) * 100)}%` }}
+                              />
+                            </div>
+                          </div>
+                          <button
+                            onClick={() => claimDailyQuest(q.id)}
+                            disabled={!ready}
+                            className={`pixel-btn shrink-0 px-3 py-1.5 text-[11px] font-bold ${
+                              claimed
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : ready
+                                  ? 'bg-amber-400 text-slate-950'
+                                  : 'bg-[#1a1412] text-slate-400'
+                            }`}
+                          >
+                            {claimed ? 'Selesai' : `+${bcoinAmt.toLocaleString()} BC`}
+                          </button>
+                        </div>
+                      );
+                    })}
+
+                    <div className="pixel-panel flex items-center justify-between bg-cyan-950/35 p-3">
+                      <div>
+                        <p className="text-xs font-bold text-cyan-200">
+                          💎 Bonus Sapu Bersih Harian ({activeDaily.claimedIds.length}/
+                          {DAILY_QUESTS.length})
+                        </p>
+                        <p className="text-[10px] text-cyan-100/75">
+                          Selesaikan & klaim semua misi hari ini untuk +2 BEANS gratis!
+                        </p>
+                      </div>
+                      <button
+                        onClick={claimDailyBonus}
+                        disabled={
+                          activeDaily.bonusClaimed ||
+                          activeDaily.claimedIds.length < DAILY_QUESTS.length
+                        }
+                        className={`pixel-btn shrink-0 px-3 py-1.5 text-[11px] font-bold ${
+                          activeDaily.bonusClaimed
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : activeDaily.claimedIds.length >= DAILY_QUESTS.length
+                              ? 'bg-cyan-400 text-slate-950'
+                              : 'bg-[#1a1412] text-slate-400'
+                        }`}
+                      >
+                        {activeDaily.bonusClaimed ? 'Diklaim' : '+2 BEANS'}
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}
@@ -1671,6 +2249,51 @@ export function App() {
                       </div>
                     );
                   })}
+
+                  {/* Prestasi Permanen Lintas Prestige */}
+                  <div className="mt-3 border-t border-white/10 pt-3">
+                    <p className="mb-2 text-xs font-bold text-cyan-300">
+                      🏅 Prestasi Permanen ({save.claimedAchievements.length}/{ACHIEVEMENTS.length})
+                    </p>
+                    <div className="space-y-2">
+                      {ACHIEVEMENTS.map((ach) => {
+                        const claimed = save.claimedAchievements.includes(ach.id);
+                        const ready = isAchievementMet(ach.id);
+                        return (
+                          <div
+                            key={ach.id}
+                            className={`pixel-panel flex items-center justify-between gap-2 p-3 ${
+                              claimed
+                                ? 'bg-emerald-950/40'
+                                : ready
+                                  ? 'bg-cyan-950/40'
+                                  : 'bg-[#2a201b]'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-white">
+                                {ach.emoji} {ach.title}
+                              </p>
+                              <p className="mt-0.5 text-[10px] text-slate-300">{ach.description}</p>
+                            </div>
+                            <button
+                              onClick={() => claimAchievement(ach)}
+                              disabled={claimed || !ready}
+                              className={`pixel-btn shrink-0 px-3 py-1.5 text-[11px] font-bold ${
+                                claimed
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : ready
+                                    ? 'bg-cyan-400 text-slate-950'
+                                    : 'bg-[#1a1412] text-slate-400'
+                              }`}
+                            >
+                              {claimed ? 'Selesai' : `+${ach.rewardBeans} 💎`}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
@@ -1813,12 +2436,17 @@ export function App() {
                 <button
                   key={tab.id}
                   onClick={() => setPrepTab(tab.id)}
-                  className={`flex flex-col items-center justify-center gap-0.5 py-1.5 text-[10px] font-bold transition ${
+                  className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 text-[10px] font-bold transition ${
                     active ? 'pixel-btn bg-amber-400 text-slate-950' : 'text-amber-100/60 hover:text-amber-100'
                   }`}
                 >
                   <Icon className="h-3.5 w-3.5" />
                   <span>{tab.label}</span>
+                  {tab.id === 'upgrades' && dailyReadyCount > 0 && (
+                    <span className="absolute right-2 top-1 flex h-3.5 min-w-3.5 items-center justify-center bg-rose-500 px-0.5 text-[8px] font-extrabold text-white">
+                      {dailyReadyCount}
+                    </span>
+                  )}
                 </button>
               );
             })}

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { LOCATIONS, type ServeMode, type WeatherId } from '../data/gameData';
 
 export interface SimEventBubble {
@@ -12,6 +12,7 @@ interface StandSceneProps {
   locationId: string;
   serveMode: ServeMode;
   upgrades: string[];
+  upgradeLevels?: Record<string, number>;
   isSelling: boolean;
   progress: number;
   bubbles: SimEventBubble[];
@@ -19,6 +20,7 @@ interface StandSceneProps {
   trafficMultiplier?: number;
   buyInterestScore?: number;
   onServeCustomer: () => void;
+  onSceneTap?: () => void;
   fullHeight?: boolean;
 }
 
@@ -85,6 +87,7 @@ export function StandScene({
   locationId,
   serveMode,
   upgrades,
+  upgradeLevels = {},
   isSelling,
   progress,
   bubbles,
@@ -92,6 +95,7 @@ export function StandScene({
   trafficMultiplier = 1,
   buyInterestScore = 1,
   onServeCustomer,
+  onSceneTap,
   fullHeight = false,
 }: StandSceneProps) {
   const loc = LOCATIONS.find((l) => l.id === locationId) ?? LOCATIONS[0];
@@ -144,16 +148,20 @@ export function StandScene({
   const serveAccRef = useRef<number>(0);
   const lastTapAtRef = useRef<number>(0);
   const onServeRef = useRef(onServeCustomer);
+  const onTapRef = useRef(onSceneTap);
   const serveIntervalRef = useRef(serveIntervalSec);
   const trafficRef = useRef(trafficMultiplier);
   const interestRef = useRef(buyInterestScore);
+  const tapIdRef = useRef(1);
+  const [tapBursts, setTapBursts] = useState<Array<{ id: number; xPct: number; yPct: number }>>([]);
 
   useEffect(() => {
     onServeRef.current = onServeCustomer;
+    onTapRef.current = onSceneTap;
     serveIntervalRef.current = serveIntervalSec;
     trafficRef.current = trafficMultiplier;
     interestRef.current = buyInterestScore;
-  }, [onServeCustomer, serveIntervalSec, trafficMultiplier, buyInterestScore]);
+  }, [onServeCustomer, onSceneTap, serveIntervalSec, trafficMultiplier, buyInterestScore]);
 
   // When a sale/rejection happens, front buyer exits along sidewalk (random left/right) & queue advances
   useEffect(() => {
@@ -338,14 +346,25 @@ export function StandScene({
     return () => window.clearInterval(interval);
   }, [loc.id, loc.queueSpot.left, loc.queueSpot.bottom, queueStepX, queueStepY, isSelling]);
 
-  const handleSceneTap = () => {
+  const handleSceneTap = (e: MouseEvent<HTMLDivElement>) => {
     if (!isSelling) return;
     const now = performance.now();
     if (now - lastTapAtRef.current < 200) return;
     lastTapAtRef.current = now;
 
+    // Visual tap feedback di posisi klik/tap
+    const rect = e.currentTarget.getBoundingClientRect();
+    const xPct = Math.max(10, Math.min(90, ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100));
+    const yPct = Math.max(18, Math.min(82, ((e.clientY - rect.top) / Math.max(1, rect.height)) * 100));
+    const burstId = tapIdRef.current++;
+    setTapBursts((prev) => [...prev.slice(-4), { id: burstId, xPct, yPct }]);
+    window.setTimeout(() => {
+      setTapBursts((prev) => prev.filter((b) => b.id !== burstId));
+    }, 550);
+
     // Percepat proses seduh di kasir saat layar di-tap (ala Tahu Bulat)
     serveAccRef.current += 0.45;
+    onTapRef.current?.();
 
     // Panggil 1 pejalan kaki terdekat masuk antrean jika slot antrean masih < 10
     const actors = actorsRef.current;
@@ -540,25 +559,51 @@ export function StandScene({
       {upgrades.length > 0 && (
         <div className="pointer-events-none absolute bottom-2 left-2 z-20 flex gap-1">
           {upgrades.includes('espresso') && (
-            <span className="pixel-panel bg-[#1a1412]/90 px-1.5 py-0.5 text-[10px]">☕</span>
+            <span className="pixel-panel bg-[#1a1412]/90 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
+              ☕{upgradeLevels.espresso ?? 1}
+            </span>
           )}
           {upgrades.includes('promo') && (
-            <span className="pixel-panel bg-[#1a1412]/90 px-1.5 py-0.5 text-[10px]">📣</span>
+            <span className="pixel-panel bg-[#1a1412]/90 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
+              📣{upgradeLevels.promo ?? 1}
+            </span>
           )}
           {upgrades.includes('cooler') && (
-            <span className="pixel-panel bg-[#1a1412]/90 px-1.5 py-0.5 text-[10px]">❄️</span>
+            <span className="pixel-panel bg-[#1a1412]/90 px-1.5 py-0.5 text-[10px] font-bold text-cyan-200">
+              ❄️{upgradeLevels.cooler ?? 1}
+            </span>
           )}
           {upgrades.includes('canopy') && (
-            <span className="pixel-panel bg-[#1a1412]/90 px-1.5 py-0.5 text-[10px]">⛺</span>
+            <span className="pixel-panel bg-[#1a1412]/90 px-1.5 py-0.5 text-[10px] font-bold text-emerald-200">
+              ⛺{upgradeLevels.canopy ?? 1}
+            </span>
           )}
         </div>
       )}
 
-      {/* Day Cycle Progress Bar (Bottom-Right) */}
+      {/* Tap Visual Feedback */}
+      {tapBursts.map((b) => (
+        <div
+          key={b.id}
+          className="animate-pop-bubble pointer-events-none absolute z-30 -translate-x-1/2 -translate-y-1/2"
+          style={{ left: `${b.xPct}%`, top: `${b.yPct}%` }}
+        >
+          <span className="pixel-box bg-amber-400 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
+            ⚡ Seduh!
+          </span>
+        </div>
+      ))}
+
+      {/* Day Cycle Progress Bar + Tap Hint (Bottom-Right) */}
       {isSelling && (
         <div className="pointer-events-none absolute bottom-2 right-2 z-20 flex flex-col items-end gap-1">
-          <div className="pixel-box bg-[#1a1412]/90 px-2 py-0.5 text-[9px] font-bold text-amber-200">
-            HARI {Math.round(progress)}%
+          <div className="flex items-center gap-1">
+            <span className="pixel-box hidden bg-[#1a1412]/85 px-1.5 py-0.5 text-[9px] font-semibold text-amber-300 sm:inline">
+              👆 Tap kedai
+            </span>
+            <div className="pixel-box bg-[#1a1412]/90 px-2 py-0.5 text-[9px] font-bold text-amber-200">
+              HARI {Math.round(progress)}%
+            </div>
           </div>
           <div className="pixel-box h-2 w-28 overflow-hidden bg-[#1a1412]">
             <div
