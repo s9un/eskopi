@@ -265,6 +265,48 @@ function getRemainingSeconds(untilIso: string | null | undefined): number {
   return Math.max(0, Math.ceil((ms - Date.now()) / 1000));
 }
 
+function computeSaveChecksum(payload: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  const salted = `eskopi-v2:${payload}:sgun`;
+  for (let i = 0; i < salted.length; i += 1) {
+    const c = salted.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(36)}-${(h2 >>> 0).toString(36)}`;
+}
+
+function writeSignedLocalSave(state: SaveState): boolean {
+  try {
+    const dataStr = JSON.stringify(state);
+    const envelope = JSON.stringify({ data: state, sig: computeSaveChecksum(dataStr) });
+    localStorage.setItem(LOCAL_SAVE_KEY, envelope);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readSignedLocalSave(): Partial<SaveState> | null {
+  try {
+    const raw = localStorage.getItem(LOCAL_SAVE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { data?: Partial<SaveState>; sig?: string } | null;
+    if (!parsed || typeof parsed !== 'object' || !parsed.data || typeof parsed.sig !== 'string') {
+      return null;
+    }
+    if (computeSaveChecksum(JSON.stringify(parsed.data)) !== parsed.sig) {
+      return null;
+    }
+    return parsed.data;
+  } catch {
+    return null;
+  }
+}
+
 function hasMeaningfulProgress(s: SaveState): boolean {
   return (
     s.totalCupsSold > 0 ||
@@ -277,27 +319,22 @@ function hasMeaningfulProgress(s: SaveState): boolean {
 
 export function App() {
   const [save, setSave] = useState<SaveState>(() => {
-    try {
-      const raw = localStorage.getItem(LOCAL_SAVE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<SaveState>;
-        return {
-          ...DEFAULT_SAVE,
-          ...parsed,
-          locationId: sanitizeLocationId(parsed.locationId),
-          unlockedLocations: sanitizeUnlockedLocations(
-            parsed.unlockedLocations,
-            sanitizeLocationId(parsed.locationId)
-          ),
-          activeMenuId: String(parsed.activeMenuId ?? 'kopi-klasik'),
-          discoveredRecipes: sanitizeDiscoveredRecipes(parsed.discoveredRecipes),
-          recipe: sanitizeRecipe(parsed.recipe),
-          upgradeLevels: sanitizeUpgradeLevels(parsed.upgradeLevels, parsed.upgrades),
-          dailyState: sanitizeDailyState(parsed.dailyState),
-        };
-      }
-    } catch {
-      // ignore
+    const parsed = readSignedLocalSave();
+    if (parsed) {
+      return {
+        ...DEFAULT_SAVE,
+        ...parsed,
+        locationId: sanitizeLocationId(parsed.locationId),
+        unlockedLocations: sanitizeUnlockedLocations(
+          parsed.unlockedLocations,
+          sanitizeLocationId(parsed.locationId)
+        ),
+        activeMenuId: String(parsed.activeMenuId ?? 'kopi-klasik'),
+        discoveredRecipes: sanitizeDiscoveredRecipes(parsed.discoveredRecipes),
+        recipe: sanitizeRecipe(parsed.recipe),
+        upgradeLevels: sanitizeUpgradeLevels(parsed.upgradeLevels, parsed.upgrades),
+        dailyState: sanitizeDailyState(parsed.dailyState),
+      };
     }
     return DEFAULT_SAVE;
   });
@@ -437,62 +474,76 @@ export function App() {
     [save.branches]
   );
 
-  // Persist locally (guest & cache sementara user login agar refresh aman di antara interval 60d)
+  // Persist locally with tamper-check signature
   useEffect(() => {
-    try {
-      localStorage.setItem(LOCAL_SAVE_KEY, JSON.stringify(save));
-      localSaveFailedRef.current = false;
-    } catch {
-      localSaveFailedRef.current = true;
-    }
+    localSaveFailedRef.current = !writeSignedLocalSave(save);
   }, [save]);
 
   // Sync cloud save to `eskopi.saves`
+  // `includeBeans` hanya `true` saat transaksi BEANS / init akun agar top-up Saweria tidak tertimpa auto-sync 60d
   const persistCloudSave = useCallback(
-    async (next: SaveState, loggedUser: User | null) => {
+    async (next: SaveState, loggedUser: User | null, includeBeans = false) => {
       if (!supabaseEskopi || !loggedUser) return;
       hasPendingCloudSaveRef.current = true;
-      const { error } = await supabaseEskopi.from('saves').upsert(
-        {
-          user_id: loggedUser.id,
-          day: next.day,
-          beans_balance: next.beansBalance,
-          bcoin_balance: next.bcoinBalance,
-          reputation: next.reputation,
-          popularity: next.popularity,
-          location_id: next.locationId,
-          unlocked_locations: next.unlockedLocations,
-          active_menu_id: next.activeMenuId,
-          discovered_recipes: next.discoveredRecipes,
-          recipe: next.recipe,
-          price_per_cup: next.pricePerCup,
-          upgrades: next.upgrades,
-          upgrade_levels: next.upgradeLevels,
-          branches: next.branches,
-          claimed_tiers: next.claimedTiers,
-          claimed_achievements: next.claimedAchievements,
-          prestige_level: next.prestigeLevel,
-          pro_barista_until_day: next.proBaristaUntilDay,
-          income_boost_until: next.incomeBoostUntil,
-          rush_until_day: next.rushUntilDay,
-          rush_multiplier: next.rushMultiplier,
-          rush_cooldown_until_day: next.rushCooldownUntilDay,
-          daily_streak: next.dailyStreak,
-          last_checkin_date: next.lastCheckinDate,
-          daily_state: next.dailyState,
-          last_active_at: next.lastActiveAt,
-          total_cups_sold: next.totalCupsSold,
-          total_profit: next.totalProfit,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'user_id' }
-      );
+      const payload = {
+        day: next.day,
+        bcoin_balance: next.bcoinBalance,
+        reputation: next.reputation,
+        popularity: next.popularity,
+        location_id: next.locationId,
+        unlocked_locations: next.unlockedLocations,
+        active_menu_id: next.activeMenuId,
+        discovered_recipes: next.discoveredRecipes,
+        recipe: next.recipe,
+        price_per_cup: next.pricePerCup,
+        upgrades: next.upgrades,
+        upgrade_levels: next.upgradeLevels,
+        branches: next.branches,
+        claimed_tiers: next.claimedTiers,
+        claimed_achievements: next.claimedAchievements,
+        prestige_level: next.prestigeLevel,
+        pro_barista_until_day: next.proBaristaUntilDay,
+        income_boost_until: next.incomeBoostUntil,
+        rush_until_day: next.rushUntilDay,
+        rush_multiplier: next.rushMultiplier,
+        rush_cooldown_until_day: next.rushCooldownUntilDay,
+        daily_streak: next.dailyStreak,
+        last_checkin_date: next.lastCheckinDate,
+        daily_state: next.dailyState,
+        last_active_at: next.lastActiveAt,
+        total_cups_sold: next.totalCupsSold,
+        total_profit: next.totalProfit,
+        updated_at: new Date().toISOString(),
+      };
+
+      const { error } = includeBeans
+        ? await supabaseEskopi.from('saves').upsert(
+            { user_id: loggedUser.id, beans_balance: next.beansBalance, ...payload },
+            { onConflict: 'user_id' }
+          )
+        : await supabaseEskopi.from('saves').update(payload).eq('user_id', loggedUser.id);
+
       if (!error) {
         hasPendingCloudSaveRef.current = false;
       }
     },
     []
   );
+
+  const refreshCloudBeans = useCallback(async (loggedUser: User | null) => {
+    if (!supabaseEskopi || !loggedUser) return;
+    const { data } = await supabaseEskopi
+      .from('saves')
+      .select('beans_balance')
+      .eq('user_id', loggedUser.id)
+      .maybeSingle();
+    if (data && typeof data.beans_balance === 'number') {
+      const latestBeans = data.beans_balance;
+      setSave((curr) =>
+        curr.beansBalance === latestBeans ? curr : { ...curr, beansBalance: latestBeans }
+      );
+    }
+  }, []);
 
   const applyOfflineProgress = useCallback((loaded: SaveState): SaveState => {
     const lastMs = Date.parse(loaded.lastActiveAt || '');
@@ -643,7 +694,7 @@ export function App() {
         }
         const withOffline = applyOfflineProgress(baseState);
         setSave(withOffline);
-        persistCloudSave(withOffline, loggedUser);
+        persistCloudSave(withOffline, loggedUser, true);
       } else {
         // User baru daftar: langsung simpan progres guest yang sedang dimainkan ke DB
         const initialCloud: SaveState = {
@@ -656,7 +707,7 @@ export function App() {
           // ignore
         }
         setSave(initialCloud);
-        await persistCloudSave(initialCloud, loggedUser);
+        await persistCloudSave(initialCloud, loggedUser, true);
       }
     },
     [applyOfflineProgress, persistCloudSave]
@@ -887,11 +938,7 @@ export function App() {
       cloudSyncCounter += 1;
       if (cloudSyncCounter % 5 === 0) {
         const snapshot = { ...saveRef.current, lastActiveAt: new Date().toISOString() };
-        try {
-          localStorage.setItem(LOCAL_SAVE_KEY, JSON.stringify(snapshot));
-        } catch {
-          // ignore
-        }
+        writeSignedLocalSave(snapshot);
       }
       if (cloudSyncCounter >= CLOUD_SYNC_INTERVAL_SEC) {
         cloudSyncCounter = 0;
@@ -903,11 +950,7 @@ export function App() {
 
     const flushActivity = () => {
       const snapshot = { ...saveRef.current, lastActiveAt: new Date().toISOString() };
-      try {
-        localStorage.setItem(LOCAL_SAVE_KEY, JSON.stringify(snapshot));
-      } catch {
-        // ignore
-      }
+      writeSignedLocalSave(snapshot);
       if (userRef.current) {
         persistCloudSave(snapshot, userRef.current);
       }
@@ -926,17 +969,25 @@ export function App() {
       }
     };
 
+    const handleFocus = () => {
+      if (userRef.current) {
+        refreshCloudBeans(userRef.current);
+      }
+    };
+
     window.addEventListener('pagehide', flushActivity);
     window.addEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('focus', handleFocus);
     document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
       window.clearInterval(timer);
       window.removeEventListener('pagehide', flushActivity);
       window.removeEventListener('beforeunload', handleBeforeUnload);
+      window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [persistCloudSave]);
+  }, [persistCloudSave, refreshCloudBeans]);
 
   const handleSaveUsername = async (raw: string): Promise<string | null> => {
     if (!supabase || !user) return 'Supabase belum siap.';
@@ -1029,9 +1080,40 @@ export function App() {
     if (t.isEndGame) setShowVictoryModal(true);
   };
 
-  const claimDailyCheckin = () => {
+  const claimDailyCheckin = async () => {
     const today = getWibDateString();
     if (save.lastCheckinDate === today) return;
+
+    if (user && supabaseEskopi) {
+      await persistCloudSave(save, user);
+      const { data, error } = await supabaseEskopi.rpc('claim_daily_checkin');
+      if (error || !data) {
+        setStatusMsg(error?.message || 'Gagal klaim absen harian.');
+        return;
+      }
+      const res = data as {
+        beans_balance: number;
+        bcoin_balance: number;
+        daily_streak: number;
+        last_checkin_date: string;
+        bcoin_gain: number;
+        beans_gain: number;
+      };
+      setSave((curr) => ({
+        ...curr,
+        beansBalance: res.beans_balance,
+        bcoinBalance: res.bcoin_balance,
+        dailyStreak: res.daily_streak,
+        lastCheckinDate: res.last_checkin_date,
+      }));
+      setStatusMsg(
+        res.beans_gain > 0
+          ? `🎁 Absen Harian! +${res.bcoin_gain.toLocaleString()} BC & +${res.beans_gain} BEANS!`
+          : `🎁 Absen Harian! +${res.bcoin_gain.toLocaleString()} BC!`
+      );
+      return;
+    }
+
     const reward = DAILY_STREAK_REWARDS[nextCheckinDay - 1];
     const bcoinGain = Math.round(reward.baseBcoin * activeLocation.level * prestigeMultiplier);
     const newStreak = effectiveStreak + 1;
@@ -1043,7 +1125,6 @@ export function App() {
       lastCheckinDate: today,
     };
     setSave(next);
-    persistCloudSave(next, user);
     setStatusMsg(
       reward.beans > 0
         ? `🎁 Absen Hari ke-${nextCheckinDay}! +${bcoinGain.toLocaleString()} BC & +${reward.beans} BEANS!`
@@ -1067,16 +1148,33 @@ export function App() {
     setStatusMsg(`✅ Misi Harian selesai! +${bcoinGain.toLocaleString()} BC!`);
   };
 
-  const claimDailyBonus = () => {
+  const claimDailyBonus = async () => {
     const ds = sanitizeDailyState(save.dailyState);
     if (ds.bonusClaimed || ds.claimedIds.length < DAILY_QUESTS.length) return;
+
+    if (user && supabaseEskopi) {
+      await persistCloudSave(save, user);
+      const { data, error } = await supabaseEskopi.rpc('claim_daily_bonus');
+      if (error || !data) {
+        setStatusMsg(error?.message || 'Gagal klaim bonus harian.');
+        return;
+      }
+      const res = data as { beans_balance: number; daily_state: DailyQuestState };
+      setSave((curr) => ({
+        ...curr,
+        beansBalance: res.beans_balance,
+        dailyState: sanitizeDailyState(res.daily_state),
+      }));
+      setStatusMsg('💎 Bonus Sapu Bersih Harian: +2 BEANS!');
+      return;
+    }
+
     const next: SaveState = {
       ...save,
       beansBalance: save.beansBalance + 2,
       dailyState: { ...ds, bonusClaimed: true },
     };
     setSave(next);
-    persistCloudSave(next, user);
     setStatusMsg('💎 Bonus Sapu Bersih Harian: +2 BEANS!');
   };
 
@@ -1103,15 +1201,61 @@ export function App() {
     }
   };
 
-  const claimAchievement = (ach: AchievementDef) => {
+  const updateRecipeWithDiscovery = (nextRecipe: Recipe, nextMenuId?: string) => {
+    setSave((s) => {
+      const targetMenuId = nextMenuId ?? s.activeMenuId;
+      const foundNow =
+        isExactSignatureRecipe(nextRecipe, targetMenuId) &&
+        !s.discoveredRecipes.includes(targetMenuId);
+      if (foundNow) {
+        const menuObj = getCoffeeMenu(targetMenuId);
+        setStatusMsg(
+          `🌟 Resep Rahasia "${menuObj.name}" ditemukan! Bonus permanen +5% laba!`
+        );
+      }
+      return {
+        ...s,
+        activeMenuId: targetMenuId,
+        recipe: nextRecipe,
+        discoveredRecipes: foundNow
+          ? [...s.discoveredRecipes, targetMenuId]
+          : s.discoveredRecipes,
+      };
+    });
+  };
+
+  const careerReadyCount =
+    CAREER_TIERS.filter((t) => !save.claimedTiers.includes(t.tier) && isTierMet(t)).length +
+    ACHIEVEMENTS.filter((a) => !save.claimedAchievements.includes(a.id) && isAchievementMet(a.id))
+      .length;
+  const expansionReadyCount = dailyReadyCount + careerReadyCount;
+
+  const claimAchievement = async (ach: AchievementDef) => {
     if (save.claimedAchievements.includes(ach.id) || !isAchievementMet(ach.id)) return;
+
+    if (user && supabaseEskopi) {
+      await persistCloudSave(save, user);
+      const { data, error } = await supabaseEskopi.rpc('claim_achievement', { ach_id: ach.id });
+      if (error || !data) {
+        setStatusMsg(error?.message || 'Gagal klaim prestasi.');
+        return;
+      }
+      const res = data as { beans_balance: number; claimed_achievements: string[]; reward: number };
+      setSave((curr) => ({
+        ...curr,
+        beansBalance: res.beans_balance,
+        claimedAchievements: res.claimed_achievements,
+      }));
+      setStatusMsg(`🏅 Prestasi "${ach.title}" tercapai! +${res.reward} BEANS!`);
+      return;
+    }
+
     const next: SaveState = {
       ...save,
       beansBalance: save.beansBalance + ach.rewardBeans,
       claimedAchievements: [...save.claimedAchievements, ach.id],
     };
     setSave(next);
-    persistCloudSave(next, user);
     setStatusMsg(`🏅 Prestasi "${ach.title}" tercapai! +${ach.rewardBeans} BEANS!`);
   };
 
@@ -1142,24 +1286,67 @@ export function App() {
     setStatusMsg(`Prestige Lv.${next.prestigeLevel}! Bonus Permanen +${next.prestigeLevel * 50}% BCoin!`);
   };
 
-  const convertBeansToBCoin = (beansCost: number) => {
+  const runSpendBeansRpc = async (
+    actionType: 'convert' | 'income_boost' | 'mega_rush' | 'pro_barista',
+    amount = 0
+  ): Promise<boolean> => {
+    if (!user || !supabaseEskopi) return false;
+    await persistCloudSave(save, user);
+    const { data, error } = await supabaseEskopi.rpc('spend_beans', {
+      action_type: actionType,
+      amount,
+    });
+    if (error || !data) {
+      setStatusMsg(error?.message || 'Transaksi BEANS gagal diproses server.');
+      return false;
+    }
+    const res = data as {
+      beans_balance: number;
+      bcoin_balance: number;
+      income_boost_until: string | null;
+      rush_until_day: number;
+      rush_multiplier: number;
+      pro_barista_until_day: number;
+    };
+    setSave((curr) => ({
+      ...curr,
+      beansBalance: res.beans_balance,
+      bcoinBalance: res.bcoin_balance,
+      incomeBoostUntil: res.income_boost_until,
+      rushUntilDay: res.rush_until_day,
+      rushMultiplier: res.rush_multiplier,
+      proBaristaUntilDay: res.pro_barista_until_day,
+    }));
+    if (res.income_boost_until) {
+      setIncomeBoostSecLeft(getRemainingSeconds(res.income_boost_until));
+    }
+    return true;
+  };
+
+  const convertBeansToBCoin = async (beansCost: number) => {
     if (beansCost <= 0 || save.beansBalance < beansCost) {
       setStatusMsg('BEANS tidak cukup! Top-up dulu lewat Saweria.');
       if (user) setSaweriaModalOpen(true);
       return;
     }
     const bcoinGained = beansCost * BEANS_TO_BCOIN_RATE;
+    if (user && supabaseEskopi) {
+      const ok = await runSpendBeansRpc('convert', beansCost);
+      if (ok) {
+        setStatusMsg(`💎 ${beansCost} BEANS ditukar jadi +${bcoinGained.toLocaleString()} BCoin!`);
+      }
+      return;
+    }
     const next: SaveState = {
       ...save,
       beansBalance: save.beansBalance - beansCost,
       bcoinBalance: save.bcoinBalance + bcoinGained,
     };
     setSave(next);
-    persistCloudSave(next, user);
     setStatusMsg(`💎 ${beansCost} BEANS ditukar jadi +${bcoinGained.toLocaleString()} BCoin!`);
   };
 
-  const buyIncomeBoost = () => {
+  const buyIncomeBoost = async () => {
     if (getRemainingSeconds(save.incomeBoostUntil) > 0) {
       setStatusMsg('⚡ Turbo Pendapatan 2x masih aktif! Tidak dapat ditumpuk.');
       return;
@@ -1167,6 +1354,13 @@ export function App() {
     if (save.beansBalance < INCOME_BOOST_COST_BEANS) {
       setStatusMsg('BEANS tidak cukup untuk Turbo 2x!');
       if (user) setSaweriaModalOpen(true);
+      return;
+    }
+    if (user && supabaseEskopi) {
+      const ok = await runSpendBeansRpc('income_boost', 0);
+      if (ok) {
+        setStatusMsg('⚡ Turbo Pendapatan 2x aktif selama 5 menit!');
+      }
       return;
     }
     const until = new Date(Date.now() + INCOME_BOOST_DURATION_SEC * 1000).toISOString();
@@ -1177,11 +1371,10 @@ export function App() {
     };
     setSave(next);
     setIncomeBoostSecLeft(INCOME_BOOST_DURATION_SEC);
-    persistCloudSave(next, user);
     setStatusMsg('⚡ Turbo Pendapatan 2x aktif selama 5 menit!');
   };
 
-  const buyMegaRush = () => {
+  const buyMegaRush = async () => {
     if (isRushActive) {
       setStatusMsg('🔥 Rush Hour masih aktif! Hanya boleh aktif satu dalam satu waktu.');
       return;
@@ -1189,6 +1382,13 @@ export function App() {
     if (save.beansBalance < MEGA_RUSH_COST_BEANS) {
       setStatusMsg('BEANS tidak cukup untuk Mega Rush Hour 4x!');
       if (user) setSaweriaModalOpen(true);
+      return;
+    }
+    if (user && supabaseEskopi) {
+      const ok = await runSpendBeansRpc('mega_rush', 0);
+      if (ok) {
+        setStatusMsg(`💎 Mega Rush Hour 4x Trafik aktif selama ${MEGA_RUSH_DAYS} hari game!`);
+      }
       return;
     }
     const untilDay = save.day + MEGA_RUSH_DAYS - 1;
@@ -1199,11 +1399,10 @@ export function App() {
       rushMultiplier: 4,
     };
     setSave(next);
-    persistCloudSave(next, user);
-    setStatusMsg(`💎 Mega Rush Hour 4x Pembeli aktif selama ${MEGA_RUSH_DAYS} hari game!`);
+    setStatusMsg(`💎 Mega Rush Hour 4x Trafik aktif selama ${MEGA_RUSH_DAYS} hari game!`);
   };
 
-  const buyProBarista = () => {
+  const buyProBarista = async () => {
     if (save.proBaristaUntilDay >= save.day) {
       setStatusMsg('👨‍🍳 Barista Profesional masih aktif! Tidak dapat ditumpuk.');
       return;
@@ -1213,9 +1412,17 @@ export function App() {
       if (user) setSaweriaModalOpen(true);
       return;
     }
-    const untilDay = save.day + PRO_BARISTA_DAYS - 1;
     const autoMode: ServeMode =
       weather.id === 'rainy' || weather.id === 'cloudy' ? 'hot' : 'cold';
+    if (user && supabaseEskopi) {
+      const ok = await runSpendBeansRpc('pro_barista', 0);
+      if (ok) {
+        updateRecipeWithDiscovery({ ...save.recipe, mode: autoMode });
+        setStatusMsg(`👨‍🍳 Barista Profesional aktif untuk ${PRO_BARISTA_DAYS} hari game!`);
+      }
+      return;
+    }
+    const untilDay = save.day + PRO_BARISTA_DAYS - 1;
     const next: SaveState = {
       ...save,
       beansBalance: save.beansBalance - PRO_BARISTA_COST_BEANS,
@@ -1223,7 +1430,6 @@ export function App() {
       recipe: { ...save.recipe, mode: autoMode },
     };
     setSave(next);
-    persistCloudSave(next, user);
     setStatusMsg(`👨‍🍳 Barista Profesional aktif untuk ${PRO_BARISTA_DAYS} hari game!`);
   };
 
@@ -1374,7 +1580,7 @@ export function App() {
     if (choice === 'cloud') {
       const withOffline = applyOfflineProgress(cloud);
       setSave(withOffline);
-      persistCloudSave(withOffline, loggedUser);
+      persistCloudSave(withOffline, loggedUser, true);
       setStatusMsg('Menggunakan progres Cloud (DB).');
     } else {
       // Pertahankan saldo BEANS premium dari Cloud agar tidak hilang
@@ -1384,7 +1590,7 @@ export function App() {
         lastActiveAt: new Date().toISOString(),
       };
       setSave(mergedLocal);
-      persistCloudSave(mergedLocal, loggedUser);
+      persistCloudSave(mergedLocal, loggedUser, true);
       setStatusMsg('Progres lokal disimpan ke Cloud!');
     }
     setCloudConflict(null);
@@ -1547,26 +1753,7 @@ export function App() {
                       <button
                         key={m.id}
                         disabled={!unlocked}
-                        onClick={() =>
-                          setSave((s) => {
-                            const nextMenuId = m.id;
-                            const discovered =
-                              isExactSignatureRecipe(s.recipe, nextMenuId) &&
-                              !s.discoveredRecipes.includes(nextMenuId)
-                                ? [...s.discoveredRecipes, nextMenuId]
-                                : s.discoveredRecipes;
-                            if (discovered.length > s.discoveredRecipes.length) {
-                              setStatusMsg(
-                                `🌟 Resep Rahasia "${m.name}" ditemukan! Bonus permanen +5% laba!`
-                              );
-                            }
-                            return {
-                              ...s,
-                              activeMenuId: nextMenuId,
-                              discoveredRecipes: discovered,
-                            };
-                          })
-                        }
+                        onClick={() => updateRecipeWithDiscovery(save.recipe, m.id)}
                         className={`pixel-panel px-2.5 py-2 text-left transition ${
                           isSelected
                             ? 'border-amber-400 bg-amber-500/20 text-white'
@@ -1615,7 +1802,9 @@ export function App() {
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <button
-                    onClick={() => setSave((s) => ({ ...s, recipe: { ...s.recipe, mode: 'cold' } }))}
+                    onClick={() =>
+                      updateRecipeWithDiscovery({ ...save.recipe, mode: 'cold' })
+                    }
                     className={`pixel-panel px-3 py-2 text-left ${
                       serveMode === 'cold' ? 'border-cyan-400 bg-cyan-500/20 text-white' : 'bg-[#1a1412] text-slate-300'
                     }`}
@@ -1624,7 +1813,9 @@ export function App() {
                     <p className="text-[10px] text-slate-300">Laris saat Panas</p>
                   </button>
                   <button
-                    onClick={() => setSave((s) => ({ ...s, recipe: { ...s.recipe, mode: 'hot' } }))}
+                    onClick={() =>
+                      updateRecipeWithDiscovery({ ...save.recipe, mode: 'hot' })
+                    }
                     className={`pixel-panel px-3 py-2 text-left ${
                       serveMode === 'hot' ? 'border-amber-400 bg-amber-500/20 text-white' : 'bg-[#1a1412] text-slate-300'
                     }`}
@@ -1687,27 +1878,9 @@ export function App() {
                   <div className="flex items-center gap-3">
                     <button
                       onClick={() =>
-                        setSave((s) => {
-                          const nextRecipe = {
-                            ...s.recipe,
-                            [r.key]: Math.max(r.min, s.recipe[r.key] - 1),
-                          };
-                          const foundNow =
-                            isExactSignatureRecipe(nextRecipe, s.activeMenuId) &&
-                            !s.discoveredRecipes.includes(s.activeMenuId);
-                          if (foundNow) {
-                            const menuObj = getCoffeeMenu(s.activeMenuId);
-                            setStatusMsg(
-                              `🌟 Resep Rahasia "${menuObj.name}" ditemukan! Bonus permanen +5% laba!`
-                            );
-                          }
-                          return {
-                            ...s,
-                            recipe: nextRecipe,
-                            discoveredRecipes: foundNow
-                              ? [...s.discoveredRecipes, s.activeMenuId]
-                              : s.discoveredRecipes,
-                          };
+                        updateRecipeWithDiscovery({
+                          ...save.recipe,
+                          [r.key]: Math.max(r.min, save.recipe[r.key] - 1),
                         })
                       }
                       className="pixel-btn h-8 w-8 bg-[#1a1412] font-bold text-white"
@@ -1719,27 +1892,9 @@ export function App() {
                     </span>
                     <button
                       onClick={() =>
-                        setSave((s) => {
-                          const nextRecipe = {
-                            ...s.recipe,
-                            [r.key]: Math.min(r.max, s.recipe[r.key] + 1),
-                          };
-                          const foundNow =
-                            isExactSignatureRecipe(nextRecipe, s.activeMenuId) &&
-                            !s.discoveredRecipes.includes(s.activeMenuId);
-                          if (foundNow) {
-                            const menuObj = getCoffeeMenu(s.activeMenuId);
-                            setStatusMsg(
-                              `🌟 Resep Rahasia "${menuObj.name}" ditemukan! Bonus permanen +5% laba!`
-                            );
-                          }
-                          return {
-                            ...s,
-                            recipe: nextRecipe,
-                            discoveredRecipes: foundNow
-                              ? [...s.discoveredRecipes, s.activeMenuId]
-                              : s.discoveredRecipes,
-                          };
+                        updateRecipeWithDiscovery({
+                          ...save.recipe,
+                          [r.key]: Math.min(r.max, save.recipe[r.key] + 1),
                         })
                       }
                       className="pixel-btn h-8 w-8 bg-[#1a1412] font-bold text-white"
@@ -1912,7 +2067,7 @@ export function App() {
                     expSubTab === 'career' ? 'bg-cyan-400 text-slate-950' : 'text-slate-300'
                   }`}
                 >
-                  🏆 Target ({save.claimedTiers.length}/{CAREER_TIERS.length})
+                  🏆 Target {careerReadyCount > 0 ? `(${careerReadyCount})` : `(${save.claimedTiers.length}/${CAREER_TIERS.length})`}
                 </button>
               </div>
 
@@ -2442,9 +2597,9 @@ export function App() {
                 >
                   <Icon className="h-3.5 w-3.5" />
                   <span>{tab.label}</span>
-                  {tab.id === 'upgrades' && dailyReadyCount > 0 && (
+                  {tab.id === 'upgrades' && expansionReadyCount > 0 && (
                     <span className="absolute right-2 top-1 flex h-3.5 min-w-3.5 items-center justify-center bg-rose-500 px-0.5 text-[8px] font-extrabold text-white">
-                      {dailyReadyCount}
+                      {expansionReadyCount}
                     </span>
                   )}
                 </button>
@@ -2501,7 +2656,10 @@ export function App() {
       <SaweriaModal
         open={saweriaModalOpen}
         username={username}
-        onClose={() => setSaweriaModalOpen(false)}
+        onClose={() => {
+          setSaweriaModalOpen(false);
+          if (user) refreshCloudBeans(user);
+        }}
       />
       <LeaderboardModal
         open={leaderboardOpen}

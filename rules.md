@@ -69,8 +69,8 @@ E2. Depth layering & animasi venue: keenam venue (`smallstore`, `residential`, `
   4. Selalu perbarui `rules.md` setiap kali ada perubahan atau penambahan aturan game Es Kopi.
 - Stack: Vite + React + TypeScript + Tailwind CSS + Supabase (`public` core + `eskopi` schema)
 - File utama:
-  - src/App.tsx — Loop Idle Real-Time, Offline Earnings, Auto-Restock, Prestige, Auth/Saweria/Leaderboard
+  - src/App.tsx — Loop Idle Real-Time, Offline Earnings, Prestige, Signed Local Cache, Auth/Saweria/Leaderboard
   - src/components/StandScene.tsx — Diorama pixel art 16-bit kedai kopi, barista, antrean aktif, dan bubble emoticon
-  - src/data/gameData.ts — Data cuaca, 6 lokasi, 4 upgrade, 6 cabang, 6 tier karier, berita harian, dan skor racikan
+  - src/data/gameData.ts — Data cuaca, 6 lokasi, 5 menu kopi, 4 upgrade, 6 cabang, 6 tier karier, 8 prestasi, misi harian, dan skor racikan
   - src/lib/supabase.ts — `supabase` (public core) & `supabaseEskopi` (schema `eskopi`)
-  - supabase/schema.sql — Schema terisolasi `eskopi` (`eskopi.saves`, `eskopi.get_leaderboard`)
+  - supabase/schema.sql — Schema terisolasi `eskopi` (`eskopi.saves`, trigger anti-cheat `guard_saves_mutation`, RPC server `spend_beans`/`claim_daily_checkin`/`claim_daily_bonus`/`claim_achievement`, & `eskopi.get_leaderboard`)
