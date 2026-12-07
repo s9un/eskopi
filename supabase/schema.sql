@@ -119,11 +119,10 @@ declare
   old_br_sum integer := 0;
   new_br_sum integer := 0;
   k text;
-  v integer;
   required_cups bigint;
-  required_rep numeric;
-  min_spent_cost bigint := 0;
   eff_old_rush integer;
+  safe_taps integer;
+  safe_cups integer;
   today_wib_text text := to_char((now() at time zone 'Asia/Jakarta')::date, 'YYYY-MM-DD');
 begin
   if is_trusted then
@@ -185,9 +184,7 @@ begin
 
   if elapsed_sec < 0.8 and (
     new.total_cups_sold > old.total_cups_sold
-    or (new.bcoin_balance > old.bcoin_balance
-        and jsonb_array_length(coalesce(new.daily_state -> 'claimedIds', '[]'::jsonb))
-            <= jsonb_array_length(coalesce(old.daily_state -> 'claimedIds', '[]'::jsonb)))
+    or new.bcoin_balance > old.bcoin_balance
     or new.reputation > old.reputation
   ) then
     raise exception 'Terlalu banyak permintaan dalam waktu singkat';
@@ -197,7 +194,7 @@ begin
   if new.day < old.day then
     raise exception 'Invalid day downgrade';
   end if;
-  if new.day > old.day + greatest(1, ceil(elapsed_sec / 120.0)::integer + 1) then
+  if new.day > old.day + (case when elapsed_sec >= 5 then greatest(1, ceil(elapsed_sec / 110.0)::integer) else 0 end) then
     raise exception 'Lonjakan day mencurigakan';
   end if;
   if coalesce(new.rush_multiplier, 1) not in (1, 2, 4) then
@@ -293,35 +290,29 @@ begin
   -- Kunci status bonusClaimed, claimedIds, & upgrades pada daily_state (wajib lewat RPC)
   if new.daily_state is not null and new.daily_state <> '{}'::jsonb then
     new.daily_state := jsonb_set(new.daily_state, '{date}', to_jsonb(today_wib_text));
+    safe_taps := case when coalesce(new.daily_state ->> 'taps', '') ~ '^[0-9]{1,9}$' then (new.daily_state ->> 'taps')::integer else 0 end;
+    safe_cups := case when coalesce(new.daily_state ->> 'cups', '') ~ '^[0-9]{1,9}$' then (new.daily_state ->> 'cups')::integer else 0 end;
     if (old.daily_state ->> 'date') = today_wib_text then
       new.daily_state := jsonb_set(new.daily_state, '{claimedIds}', coalesce(old.daily_state -> 'claimedIds', '[]'::jsonb));
       new.daily_state := jsonb_set(new.daily_state, '{upgrades}', to_jsonb(coalesce((old.daily_state ->> 'upgrades')::integer, 0)));
-      if coalesce((new.daily_state ->> 'taps')::integer, 0)
-         > coalesce((old.daily_state ->> 'taps')::integer, 0) + ceil(elapsed_sec * 15)::integer then
-        new.daily_state := jsonb_set(
-          new.daily_state,
-          '{taps}',
-          to_jsonb(coalesce((old.daily_state ->> 'taps')::integer, 0) + ceil(elapsed_sec * 15)::integer)
-        );
+      if safe_taps > coalesce((old.daily_state ->> 'taps')::integer, 0) + ceil(elapsed_sec * 15)::integer then
+        safe_taps := coalesce((old.daily_state ->> 'taps')::integer, 0) + ceil(elapsed_sec * 15)::integer;
       end if;
-      if coalesce((new.daily_state ->> 'cups')::integer, 0)
-         > coalesce((old.daily_state ->> 'cups')::integer, 0) + (new.total_cups_sold - old.total_cups_sold) then
-        new.daily_state := jsonb_set(
-          new.daily_state,
-          '{cups}',
-          to_jsonb(coalesce((old.daily_state ->> 'cups')::integer, 0) + (new.total_cups_sold - old.total_cups_sold))
-        );
+      if safe_cups > coalesce((old.daily_state ->> 'cups')::integer, 0) + (new.total_cups_sold - old.total_cups_sold) then
+        safe_cups := coalesce((old.daily_state ->> 'cups')::integer, 0) + (new.total_cups_sold - old.total_cups_sold);
       end if;
     else
       new.daily_state := jsonb_set(new.daily_state, '{claimedIds}', '[]'::jsonb);
       new.daily_state := jsonb_set(new.daily_state, '{upgrades}', '0'::jsonb);
-      if coalesce((new.daily_state ->> 'taps')::integer, 0) > ceil(elapsed_sec * 15)::integer then
-        new.daily_state := jsonb_set(new.daily_state, '{taps}', to_jsonb(ceil(elapsed_sec * 15)::integer));
+      if safe_taps > ceil(elapsed_sec * 15)::integer then
+        safe_taps := ceil(elapsed_sec * 15)::integer;
       end if;
-      if coalesce((new.daily_state ->> 'cups')::integer, 0) > (new.total_cups_sold - old.total_cups_sold) then
-        new.daily_state := jsonb_set(new.daily_state, '{cups}', to_jsonb(new.total_cups_sold - old.total_cups_sold));
+      if safe_cups > (new.total_cups_sold - old.total_cups_sold) then
+        safe_cups := (new.total_cups_sold - old.total_cups_sold)::integer;
       end if;
     end if;
+    new.daily_state := jsonb_set(new.daily_state, '{taps}', to_jsonb(safe_taps));
+    new.daily_state := jsonb_set(new.daily_state, '{cups}', to_jsonb(safe_cups));
     if (old.daily_state ->> 'date') = today_wib_text
        and coalesce((old.daily_state ->> 'bonusClaimed')::boolean, false) then
       new.daily_state := jsonb_set(new.daily_state, '{bonusClaimed}', 'true'::jsonb);
@@ -365,10 +356,10 @@ begin
     greatest(0, least(10, coalesce(value::integer, 0))) * (
       case key
         when 'bigstore' then 2200
-        when 'smallstore' then 1250
-        when 'mall' then 500
-        when 'office' then 180
-        when 'park' then 55
+        when 'smallstore' then 800
+        when 'mall' then 300
+        when 'office' then 110
+        when 'park' then 40
         when 'residential' then 15
         else 0
       end
@@ -881,6 +872,7 @@ begin
     location_id = 'residential',
     unlocked_locations = '["residential"]'::jsonb,
     active_menu_id = 'kopi-klasik',
+    recipe = '{"coffee": 2, "milk": 2, "sugar": 2}'::jsonb,
     price_per_cup = 9,
     upgrades = '[]'::jsonb,
     upgrade_levels = '{}'::jsonb,
