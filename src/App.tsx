@@ -487,11 +487,18 @@ export function App() {
     localSaveFailedRef.current = !writeSignedLocalSave(save);
   }, [save]);
 
+  const lastCloudSyncMsRef = useRef<number>(0);
+
   // Sync cloud save to `eskopi.saves`
   // `includeBeans` hanya `true` saat transaksi BEANS / init akun agar top-up Saweria tidak tertimpa auto-sync 60d
   const persistCloudSave = useCallback(
     async (next: SaveState, loggedUser: User | null, includeBeans = false): Promise<boolean> => {
       if (!supabaseEskopi || !loggedUser) return false;
+      const elapsedSinceLast = Date.now() - lastCloudSyncMsRef.current;
+      if (elapsedSinceLast < 850) {
+        await new Promise((r) => setTimeout(r, 850 - elapsedSinceLast));
+      }
+      lastCloudSyncMsRef.current = Date.now();
       hasPendingCloudSaveRef.current = true;
       const payload = {
         day: next.day,
@@ -696,7 +703,14 @@ export function App() {
         const baseState: SaveState = useNewerLocal
           ? {
               ...saveRef.current,
-              beansBalance: Math.max(loaded.beansBalance, saveRef.current.beansBalance),
+              beansBalance: loaded.beansBalance,
+              prestigeLevel: loaded.prestigeLevel,
+              claimedTiers: loaded.claimedTiers,
+              claimedAchievements: loaded.claimedAchievements,
+              proBaristaUntilDay: loaded.proBaristaUntilDay,
+              incomeBoostUntil: loaded.incomeBoostUntil,
+              dailyStreak: loaded.dailyStreak,
+              lastCheckinDate: loaded.lastCheckinDate,
             }
           : loaded;
 
@@ -1016,7 +1030,7 @@ export function App() {
     return null;
   };
 
-  const buyUpgrade = (id: string) => {
+  const buyUpgrade = async (id: string) => {
     const upg = UPGRADES.find((u) => u.id === id);
     if (!upg) return;
     const currLvl = getUpgradeLevel(save, id);
@@ -1026,6 +1040,36 @@ export function App() {
       setStatusMsg(`BCoin tidak cukup! Butuh ${cost.toLocaleString()} BCoin.`);
       return;
     }
+
+    if (user && supabaseEskopi) {
+      const synced = await persistCloudSave(save, user);
+      if (!synced) {
+        setStatusMsg('Gagal menyinkronkan progres ke server. Coba lagi.');
+        return;
+      }
+      const { data, error } = await supabaseEskopi.rpc('buy_upgrade', { upgrade_id: id });
+      if (error || !data) {
+        setStatusMsg(error?.message || 'Gagal membeli upgrade.');
+        return;
+      }
+      const res = data as {
+        bcoin_balance: number;
+        upgrades: string[];
+        upgrade_levels: Record<string, number>;
+        daily_state: DailyQuestState;
+        next_level: number;
+      };
+      setSave((curr) => ({
+        ...curr,
+        bcoinBalance: res.bcoin_balance,
+        upgrades: res.upgrades,
+        upgradeLevels: res.upgrade_levels,
+        dailyState: sanitizeDailyState(res.daily_state),
+      }));
+      setStatusMsg(`${upg.emoji} ${upg.name} naik ke Lv.${res.next_level}!`);
+      return;
+    }
+
     const nextLvl = currLvl + 1;
     const ds = sanitizeDailyState(save.dailyState);
     const next: SaveState = {
@@ -1036,11 +1080,10 @@ export function App() {
       dailyState: { ...ds, upgrades: ds.upgrades + 1 },
     };
     setSave(next);
-    persistCloudSave(next, user);
     setStatusMsg(`${upg.emoji} ${upg.name} naik ke Lv.${nextLvl}!`);
   };
 
-  const buyBranch = (branchId: string) => {
+  const buyBranch = async (branchId: string) => {
     const branch = BRANCHES.find((b) => b.id === branchId);
     if (!branch) return;
     if (!save.unlockedLocations.includes(branchId)) {
@@ -1055,6 +1098,38 @@ export function App() {
       setStatusMsg(`BCoin tidak cukup! Butuh ${cost.toLocaleString()} BCoin.`);
       return;
     }
+
+    if (user && supabaseEskopi) {
+      const synced = await persistCloudSave(save, user);
+      if (!synced) {
+        setStatusMsg('Gagal menyinkronkan progres ke server. Coba lagi.');
+        return;
+      }
+      const { data, error } = await supabaseEskopi.rpc('buy_branch', { branch_id: branchId });
+      if (error || !data) {
+        setStatusMsg(error?.message || 'Gagal membeli cabang.');
+        return;
+      }
+      const res = data as {
+        bcoin_balance: number;
+        branches: Record<string, number>;
+        daily_state: DailyQuestState;
+        next_level: number;
+      };
+      setSave((curr) => ({
+        ...curr,
+        bcoinBalance: res.bcoin_balance,
+        branches: res.branches,
+        dailyState: sanitizeDailyState(res.daily_state),
+      }));
+      setStatusMsg(
+        res.next_level === 1
+          ? `${branch.name} dibuka! (+${branch.incomePerMinPerLevel} BC/mnt)`
+          : `${branch.name} naik ke Lv.${res.next_level}!`
+      );
+      return;
+    }
+
     const ds = sanitizeDailyState(save.dailyState);
     const next: SaveState = {
       ...save,
@@ -1063,7 +1138,6 @@ export function App() {
       dailyState: { ...ds, upgrades: ds.upgrades + 1 },
     };
     setSave(next);
-    persistCloudSave(next, user);
     setStatusMsg(
       currLvl === 0
         ? `${branch.name} dibuka! (+${branch.incomePerMinPerLevel} BC/mnt)`
@@ -1183,11 +1257,39 @@ export function App() {
     );
   };
 
-  const claimDailyQuest = (questId: 'cups' | 'taps' | 'upgrades') => {
+  const claimDailyQuest = async (questId: 'cups' | 'taps' | 'upgrades') => {
     const q = DAILY_QUESTS.find((item) => item.id === questId);
     if (!q) return;
     const ds = sanitizeDailyState(save.dailyState);
     if (ds.claimedIds.includes(questId) || ds[questId] < q.target) return;
+
+    if (user && supabaseEskopi) {
+      const synced = await persistCloudSave(save, user);
+      if (!synced) {
+        setStatusMsg('Gagal menyinkronkan progres ke server. Coba lagi.');
+        return;
+      }
+      const { data, error } = await supabaseEskopi.rpc('claim_daily_quest', { quest_id: questId });
+      if (error || !data) {
+        setStatusMsg(error?.message || 'Gagal klaim misi harian.');
+        return;
+      }
+      const res = data as {
+        bcoin_balance: number;
+        total_profit: number;
+        daily_state: DailyQuestState;
+        bcoin_gain: number;
+      };
+      setSave((curr) => ({
+        ...curr,
+        bcoinBalance: Math.max(curr.bcoinBalance + res.bcoin_gain, res.bcoin_balance),
+        totalProfit: Math.max(curr.totalProfit + res.bcoin_gain, res.total_profit),
+        dailyState: sanitizeDailyState(res.daily_state),
+      }));
+      setStatusMsg(`✅ Misi Harian selesai! +${res.bcoin_gain.toLocaleString()} BC!`);
+      return;
+    }
+
     const bcoinGain = Math.round(q.baseBcoin * activeLocation.level * prestigeMultiplier);
     const next: SaveState = {
       ...save,
@@ -1195,7 +1297,6 @@ export function App() {
       dailyState: { ...ds, claimedIds: [...ds.claimedIds, questId] },
     };
     setSave(next);
-    persistCloudSave(next, user);
     setStatusMsg(`✅ Misi Harian selesai! +${bcoinGain.toLocaleString()} BC!`);
   };
 
@@ -1260,6 +1361,7 @@ export function App() {
     setSave((s) => {
       const targetMenuId = nextMenuId ?? s.activeMenuId;
       const foundNow =
+        s.totalCupsSold >= 10 &&
         isExactSignatureRecipe(nextRecipe, targetMenuId) &&
         !s.discoveredRecipes.includes(targetMenuId);
       if (foundNow) {
@@ -1611,7 +1713,7 @@ export function App() {
     setStatusMsg(`🔥 Rush Hour 2x Pembeli aktif (${RUSH_FREE_DAYS} hari • CD ${RUSH_FREE_COOLDOWN_DAYS} hari)!`);
   };
 
-  const unlockLocation = (locId: string) => {
+  const unlockLocation = async (locId: string) => {
     const loc = LOCATIONS.find((l) => l.id === locId);
     if (!loc || save.unlockedLocations.includes(locId)) return;
     if (save.reputation < loc.reqRep) {
@@ -1629,6 +1731,33 @@ export function App() {
       );
       return;
     }
+
+    if (user && supabaseEskopi) {
+      const synced = await persistCloudSave(save, user);
+      if (!synced) {
+        setStatusMsg('Gagal menyinkronkan progres ke server. Coba lagi.');
+        return;
+      }
+      const { data, error } = await supabaseEskopi.rpc('unlock_location', { loc_id: locId });
+      if (error || !data) {
+        setStatusMsg(error?.message || 'Gagal membuka lokasi baru.');
+        return;
+      }
+      const res = data as {
+        bcoin_balance: number;
+        location_id: string;
+        unlocked_locations: string[];
+      };
+      setSave((curr) => ({
+        ...curr,
+        bcoinBalance: res.bcoin_balance,
+        locationId: res.location_id,
+        unlockedLocations: res.unlocked_locations,
+      }));
+      setStatusMsg(`${loc.emoji} ${loc.name} berhasil dibuka & disewa!`);
+      return;
+    }
+
     const next: SaveState = {
       ...save,
       bcoinBalance: save.bcoinBalance - totalUpfront,
@@ -1636,7 +1765,6 @@ export function App() {
       unlockedLocations: [...save.unlockedLocations, loc.id],
     };
     setSave(next);
-    persistCloudSave(next, user);
     setStatusMsg(`${loc.emoji} ${loc.name} berhasil dibuka & disewa!`);
   };
 

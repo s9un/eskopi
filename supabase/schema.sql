@@ -121,6 +121,10 @@ declare
   k text;
   v integer;
   required_cups bigint;
+  required_rep numeric;
+  min_spent_cost bigint := 0;
+  eff_old_rush integer;
+  today_wib_text text := to_char((now() at time zone 'Asia/Jakarta')::date, 'YYYY-MM-DD');
 begin
   if is_trusted then
     return new;
@@ -163,7 +167,7 @@ begin
     return new;
   end if;
 
-  -- Kunci kolom sensitif saat UPDATE langsung dari client (wajib lewat RPC server)
+  -- Kunci kolom sensitif & ekonomi saat UPDATE langsung dari client (wajib lewat RPC server)
   new.beans_balance := old.beans_balance;
   new.daily_streak := old.daily_streak;
   new.last_checkin_date := old.last_checkin_date;
@@ -172,6 +176,10 @@ begin
   new.prestige_level := old.prestige_level;
   new.pro_barista_until_day := old.pro_barista_until_day;
   new.income_boost_until := old.income_boost_until;
+  new.unlocked_locations := old.unlocked_locations;
+  new.upgrades := old.upgrades;
+  new.upgrade_levels := old.upgrade_levels;
+  new.branches := old.branches;
 
   elapsed_sec := greatest(0.1, least(46800, extract(epoch from (now() - coalesce(old.updated_at, now())))::numeric));
 
@@ -189,27 +197,30 @@ begin
   if new.day < old.day then
     raise exception 'Invalid day downgrade';
   end if;
-  if new.day > old.day + greatest(2, ceil(elapsed_sec / 60.0)::integer + 1) then
+  if new.day > old.day + greatest(1, ceil(elapsed_sec / 120.0)::integer + 1) then
     raise exception 'Lonjakan day mencurigakan';
   end if;
   if coalesce(new.rush_multiplier, 1) not in (1, 2, 4) then
     raise exception 'Nilai rush_multiplier tidak valid';
   end if;
+  eff_old_rush := case
+    when coalesce(old.rush_multiplier, 1) = 4 and coalesce(old.rush_until_day, 0) < new.day then 1
+    else coalesce(old.rush_multiplier, 1)
+  end;
   if coalesce(new.rush_multiplier, 1) > 2 and new.rush_multiplier is distinct from old.rush_multiplier then
     raise exception 'Mega Rush 4x hanya dapat diaktifkan lewat RPC spend_beans';
   end if;
-  if coalesce(old.rush_multiplier, 1) = 4 and coalesce(new.rush_until_day, 0) >= new.day
-     and coalesce(new.rush_multiplier, 1) = 2 then
+  if eff_old_rush = 4 and coalesce(new.rush_multiplier, 1) = 2 then
     raise exception 'Tidak dapat menurunkan Mega Rush 4x menjadi 2x';
   end if;
-  if coalesce(old.rush_multiplier, 1) > 2 and coalesce(new.rush_until_day, 0) > coalesce(old.rush_until_day, 0) then
+  if eff_old_rush = 4 and coalesce(new.rush_until_day, 0) > coalesce(old.rush_until_day, 0) then
     raise exception 'Perpanjangan Mega Rush 4x hanya lewat RPC spend_beans';
   end if;
-  if coalesce(old.rush_multiplier, 1) = 2 and coalesce(new.rush_multiplier, 1) = 2
+  if eff_old_rush = 2 and coalesce(new.rush_multiplier, 1) = 2
      and coalesce(new.rush_until_day, 0) > coalesce(old.rush_until_day, 0) then
     raise exception 'Perpanjangan Rush Hour 2x gratis tidak valid';
   end if;
-  if coalesce(new.rush_multiplier, 1) = 2 and coalesce(old.rush_multiplier, 1) = 1 then
+  if coalesce(new.rush_multiplier, 1) = 2 and eff_old_rush = 1 then
     if new.day < coalesce(old.rush_cooldown_until_day, 0) then
       raise exception 'Rush Hour masih dalam masa cooldown';
     end if;
@@ -255,101 +266,9 @@ begin
     raise exception 'Menu % belum terbuka', new.active_menu_id;
   end if;
 
-  -- Validasi location_id, unlocked_locations & gate minimal penjualan
-  if not (coalesce(new.unlocked_locations, '["residential"]'::jsonb) ? coalesce(new.location_id, 'residential')) then
+  -- Validasi location_id harus termasuk dalam unlocked_locations (milik user)
+  if not (coalesce(old.unlocked_locations, '["residential"]'::jsonb) ? coalesce(new.location_id, 'residential')) then
     raise exception 'Lokasi aktif belum terbuka';
-  end if;
-  for k in
-    select elem from jsonb_array_elements_text(coalesce(new.unlocked_locations, '["residential"]'::jsonb)) as elem
-  loop
-    if k not in ('residential', 'park', 'office', 'mall', 'smallstore', 'bigstore') then
-      raise exception 'Lokasi unlocked tidak valid';
-    end if;
-    required_cups := case k
-      when 'bigstore' then 50000
-      when 'smallstore' then 20000
-      when 'mall' then 6000
-      when 'office' then 1500
-      when 'park' then 250
-      else 0
-    end;
-    if coalesce(new.total_cups_sold, 0) < required_cups then
-      raise exception 'Syarat penjualan untuk lokasi % belum terpenuhi', k;
-    end if;
-  end loop;
-  if new.location_id is distinct from old.location_id then
-    required_cups := case new.location_id
-      when 'bigstore' then 50000
-      when 'smallstore' then 20000
-      when 'mall' then 6000
-      when 'office' then 1500
-      when 'park' then 250
-      else 0
-    end;
-    if coalesce(new.total_cups_sold, 0) < required_cups then
-      raise exception 'Syarat penjualan untuk lokasi baru belum terpenuhi';
-    end if;
-  end if;
-
-  -- Validasi upgrade_levels (maks level 10, maks +3 level per sync)
-  for k, v in
-    select key, coalesce((value)::integer, 0)
-    from jsonb_each_text(coalesce(old.upgrade_levels, '{}'::jsonb))
-  loop
-    old_upg_sum := old_upg_sum + greatest(0, least(10, v));
-  end loop;
-  for k, v in
-    select key, coalesce((value)::integer, 0)
-    from jsonb_each_text(coalesce(new.upgrade_levels, '{}'::jsonb))
-  loop
-    if k not in ('espresso', 'promo', 'cooler', 'canopy') or v < 0 or v > 10 then
-      raise exception 'Data upgrade_levels tidak valid';
-    end if;
-    new_upg_sum := new_upg_sum + v;
-  end loop;
-  if new_upg_sum > old_upg_sum + 3 then
-    raise exception 'Lonjakan upgrade_levels mencurigakan';
-  end if;
-
-  -- Sinkronkan array `upgrades` dari `upgrade_levels` (mencegah manipulasi langsung `upgrades`)
-  select coalesce(jsonb_agg(key), '[]'::jsonb) into new.upgrades
-  from jsonb_each_text(coalesce(new.upgrade_levels, '{}'::jsonb))
-  where coalesce(value::integer, 0) > 0;
-
-  -- Validasi branches (maks level 10, maks +2 level per sync, wajib penuhi gate penjualan lokasi)
-  for k, v in
-    select key, coalesce((value)::integer, 0)
-    from jsonb_each_text(coalesce(old.branches, '{}'::jsonb))
-  loop
-    old_br_sum := old_br_sum + greatest(0, least(10, v));
-  end loop;
-  for k, v in
-    select key, coalesce((value)::integer, 0)
-    from jsonb_each_text(coalesce(new.branches, '{}'::jsonb))
-  loop
-    if k not in ('residential', 'park', 'office', 'mall', 'smallstore', 'bigstore') or v < 0 or v > 10 then
-      raise exception 'Data branches tidak valid';
-    end if;
-    if v > 0 then
-      if not (coalesce(new.unlocked_locations, '["residential"]'::jsonb) ? k) then
-        raise exception 'Lokasi untuk cabang % belum terbuka', k;
-      end if;
-      required_cups := case k
-        when 'bigstore' then 50000
-        when 'smallstore' then 20000
-        when 'mall' then 6000
-        when 'office' then 1500
-        when 'park' then 250
-        else 0
-      end;
-      if coalesce(new.total_cups_sold, 0) < required_cups then
-        raise exception 'Syarat penjualan untuk cabang % belum terpenuhi', k;
-      end if;
-    end if;
-    new_br_sum := new_br_sum + v;
-  end loop;
-  if new_br_sum > old_br_sum + 2 then
-    raise exception 'Lonjakan branches mencurigakan';
   end if;
 
   -- Validasi discovered_recipes (harus ID menu valid & unik, maks 5, maks +1 per sync)
@@ -371,15 +290,19 @@ begin
     raise exception 'Belum memenuhi syarat penjualan untuk resep rahasia';
   end if;
 
-  -- Kunci status bonusClaimed & validasi klaim misi harian pada daily_state
-  if new.daily_state is not null then
-    if jsonb_array_length(coalesce(new.daily_state -> 'claimedIds', '[]'::jsonb)) > 3 then
-      new.daily_state := jsonb_set(new.daily_state, '{claimedIds}', '[]'::jsonb);
-    end if;
-    if (old.daily_state ->> 'date') = (new.daily_state ->> 'date') then
-      -- Cegah claimedIds dikurangi/di-toggle pada hari yang sama untuk farming BCoin
-      if not (coalesce(new.daily_state -> 'claimedIds', '[]'::jsonb) @> coalesce(old.daily_state -> 'claimedIds', '[]'::jsonb)) then
-        new.daily_state := jsonb_set(new.daily_state, '{claimedIds}', coalesce(old.daily_state -> 'claimedIds', '[]'::jsonb));
+  -- Kunci status bonusClaimed, claimedIds, & upgrades pada daily_state (wajib lewat RPC)
+  if new.daily_state is not null and new.daily_state <> '{}'::jsonb then
+    new.daily_state := jsonb_set(new.daily_state, '{date}', to_jsonb(today_wib_text));
+    if (old.daily_state ->> 'date') = today_wib_text then
+      new.daily_state := jsonb_set(new.daily_state, '{claimedIds}', coalesce(old.daily_state -> 'claimedIds', '[]'::jsonb));
+      new.daily_state := jsonb_set(new.daily_state, '{upgrades}', to_jsonb(coalesce((old.daily_state ->> 'upgrades')::integer, 0)));
+      if coalesce((new.daily_state ->> 'taps')::integer, 0)
+         > coalesce((old.daily_state ->> 'taps')::integer, 0) + ceil(elapsed_sec * 15)::integer then
+        new.daily_state := jsonb_set(
+          new.daily_state,
+          '{taps}',
+          to_jsonb(coalesce((old.daily_state ->> 'taps')::integer, 0) + ceil(elapsed_sec * 15)::integer)
+        );
       end if;
       if coalesce((new.daily_state ->> 'cups')::integer, 0)
          > coalesce((old.daily_state ->> 'cups')::integer, 0) + (new.total_cups_sold - old.total_cups_sold) then
@@ -389,51 +312,17 @@ begin
           to_jsonb(coalesce((old.daily_state ->> 'cups')::integer, 0) + (new.total_cups_sold - old.total_cups_sold))
         );
       end if;
-      if coalesce((new.daily_state ->> 'upgrades')::integer, 0)
-         > coalesce((old.daily_state ->> 'upgrades')::integer, 0)
-           + greatest(0, (new_upg_sum - old_upg_sum) + (new_br_sum - old_br_sum)) then
-        new.daily_state := jsonb_set(
-          new.daily_state,
-          '{upgrades}',
-          to_jsonb(
-            coalesce((old.daily_state ->> 'upgrades')::integer, 0)
-            + greatest(0, (new_upg_sum - old_upg_sum) + (new_br_sum - old_br_sum))
-          )
-        );
-      end if;
     else
+      new.daily_state := jsonb_set(new.daily_state, '{claimedIds}', '[]'::jsonb);
+      new.daily_state := jsonb_set(new.daily_state, '{upgrades}', '0'::jsonb);
+      if coalesce((new.daily_state ->> 'taps')::integer, 0) > ceil(elapsed_sec * 15)::integer then
+        new.daily_state := jsonb_set(new.daily_state, '{taps}', to_jsonb(ceil(elapsed_sec * 15)::integer));
+      end if;
       if coalesce((new.daily_state ->> 'cups')::integer, 0) > (new.total_cups_sold - old.total_cups_sold) then
         new.daily_state := jsonb_set(new.daily_state, '{cups}', to_jsonb(new.total_cups_sold - old.total_cups_sold));
       end if;
-      if coalesce((new.daily_state ->> 'upgrades')::integer, 0)
-         > greatest(0, (new_upg_sum - old_upg_sum) + (new_br_sum - old_br_sum)) then
-        new.daily_state := jsonb_set(
-          new.daily_state,
-          '{upgrades}',
-          to_jsonb(greatest(0, (new_upg_sum - old_upg_sum) + (new_br_sum - old_br_sum)))
-        );
-      end if;
-      if jsonb_array_length(coalesce(new.daily_state -> 'claimedIds', '[]'::jsonb)) > 0
-         and coalesce(new.total_cups_sold, 0) <= coalesce(old.total_cups_sold, 0) then
-        new.daily_state := jsonb_set(new.daily_state, '{claimedIds}', '[]'::jsonb);
-      end if;
     end if;
-    if coalesce(new.daily_state -> 'claimedIds', '[]'::jsonb) @> '"cups"'::jsonb
-       and not (coalesce(old.daily_state -> 'claimedIds', '[]'::jsonb) @> '"cups"'::jsonb)
-       and coalesce((new.daily_state ->> 'cups')::integer, 0) < 100 then
-      raise exception 'Misi harian cups belum memenuhi target';
-    end if;
-    if coalesce(new.daily_state -> 'claimedIds', '[]'::jsonb) @> '"taps"'::jsonb
-       and not (coalesce(old.daily_state -> 'claimedIds', '[]'::jsonb) @> '"taps"'::jsonb)
-       and coalesce((new.daily_state ->> 'taps')::integer, 0) < 40 then
-      raise exception 'Misi harian taps belum memenuhi target';
-    end if;
-    if coalesce(new.daily_state -> 'claimedIds', '[]'::jsonb) @> '"upgrades"'::jsonb
-       and not (coalesce(old.daily_state -> 'claimedIds', '[]'::jsonb) @> '"upgrades"'::jsonb)
-       and coalesce((new.daily_state ->> 'upgrades')::integer, 0) < 2 then
-      raise exception 'Misi harian upgrades belum memenuhi target';
-    end if;
-    if (old.daily_state ->> 'date') = (new.daily_state ->> 'date')
+    if (old.daily_state ->> 'date') = today_wib_text
        and coalesce((old.daily_state ->> 'bonusClaimed')::boolean, false) then
       new.daily_state := jsonb_set(new.daily_state, '{bonusClaimed}', 'true'::jsonb);
     else
@@ -472,30 +361,33 @@ begin
     when 'park' then 1400
     else 800
   end;
-  branch_max_per_min := case
-    when coalesce(old.branches, '{}'::jsonb) ? 'bigstore' then 35000
-    when coalesce(old.branches, '{}'::jsonb) <> '{}'::jsonb then 15000
-    else 0
-  end;
+  select coalesce(sum(
+    greatest(0, least(10, coalesce(value::integer, 0))) * (
+      case key
+        when 'bigstore' then 2200
+        when 'smallstore' then 1250
+        when 'mall' then 500
+        when 'office' then 180
+        when 'park' then 55
+        when 'residential' then 15
+        else 0
+      end
+    )
+  ), 0) into branch_max_per_min
+  from jsonb_each_text(coalesce(old.branches, '{}'::jsonb));
 
   max_bcoin_allowed := old.bcoin_balance
     + ceil((loc_base_per_min + branch_max_per_min) * prestige_mult * 8 * (elapsed_sec / 60.0))::bigint
-    + (case when elapsed_sec >= 5 then 500 else 0 end)
-    + (case when jsonb_array_length(coalesce(new.daily_state -> 'claimedIds', '[]'::jsonb))
-                 > jsonb_array_length(coalesce(old.daily_state -> 'claimedIds', '[]'::jsonb))
-            then ceil(
-              (case coalesce(old.location_id, 'residential')
-                when 'bigstore' then 6
-                when 'smallstore' then 5
-                when 'mall' then 4
-                when 'office' then 3
-                when 'park' then 2
-                else 1
-              end) * prestige_mult * 1500
-            )::bigint
-            else 0 end);
+    + (case when elapsed_sec >= 5 and new.total_cups_sold > old.total_cups_sold then 500 else 0 end);
   if new.bcoin_balance > max_bcoin_allowed then
     raise exception 'Lonjakan bcoin_balance mencurigakan';
+  end if;
+
+  -- Batasi total_profit agar tidak bisa dimanipulasi melampaui batas pendapatan wajar
+  if coalesce(new.total_profit, 0) < coalesce(old.total_profit, 0) then
+    new.total_profit := coalesce(old.total_profit, 0);
+  elsif coalesce(new.total_profit, 0) > coalesce(old.total_profit, 0) + (max_bcoin_allowed - old.bcoin_balance) then
+    new.total_profit := coalesce(old.total_profit, 0) + greatest(0, max_bcoin_allowed - old.bcoin_balance);
   end if;
 
   return new;
@@ -843,6 +735,11 @@ begin
 end;
 $$;
 
+revoke all on function eskopi.spend_beans(text, integer) from public;
+revoke all on function eskopi.claim_daily_checkin() from public;
+revoke all on function eskopi.claim_daily_bonus() from public;
+revoke all on function eskopi.claim_achievement(text) from public;
+
 grant execute on function eskopi.spend_beans(text, integer) to authenticated;
 grant execute on function eskopi.claim_daily_checkin() to authenticated;
 grant execute on function eskopi.claim_daily_bonus() to authenticated;
@@ -1012,8 +909,350 @@ begin
 end;
 $$;
 
+revoke all on function eskopi.claim_tier(integer) from public;
+revoke all on function eskopi.perform_prestige() from public;
+
 grant execute on function eskopi.claim_tier(integer) to authenticated;
 grant execute on function eskopi.perform_prestige() to authenticated;
+
+-- RPC Server Resmi: Beli / Naik Level Upgrade Kedai
+drop function if exists eskopi.buy_upgrade(text);
+create or replace function eskopi.buy_upgrade(upgrade_id text)
+returns jsonb
+language plpgsql
+security definer set search_path = eskopi, public
+as $$
+declare
+  uid uuid := auth.uid();
+  s record;
+  base_cost integer;
+  curr_lvl integer;
+  next_lvl integer;
+  cost bigint;
+  next_upgrades jsonb;
+  next_levels jsonb;
+  ds jsonb;
+  today_text text := to_char((now() at time zone 'Asia/Jakarta')::date, 'YYYY-MM-DD');
+begin
+  if uid is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  base_cost := case upgrade_id
+    when 'espresso' then 120
+    when 'promo' then 150
+    when 'cooler' then 180
+    when 'canopy' then 260
+    else null
+  end;
+  if base_cost is null then
+    raise exception 'Upgrade tidak dikenal';
+  end if;
+
+  select * into s from eskopi.saves where user_id = uid for update;
+  if not found then
+    raise exception 'Save data tidak ditemukan';
+  end if;
+
+  curr_lvl := coalesce((s.upgrade_levels ->> upgrade_id)::integer,
+    case when coalesce(s.upgrades, '[]'::jsonb) @> to_jsonb(upgrade_id) then 1 else 0 end);
+  if curr_lvl >= 10 then
+    raise exception 'Upgrade sudah level maksimal';
+  end if;
+
+  cost := round(base_cost * power(1.9, curr_lvl))::bigint;
+  if s.bcoin_balance < cost then
+    raise exception 'BCoin tidak cukup (butuh %)', cost;
+  end if;
+
+  next_lvl := curr_lvl + 1;
+  next_levels := jsonb_set(coalesce(s.upgrade_levels, '{}'::jsonb), array[upgrade_id], to_jsonb(next_lvl));
+  select coalesce(jsonb_agg(key), '[]'::jsonb) into next_upgrades
+  from jsonb_each_text(next_levels)
+  where coalesce(value::integer, 0) > 0;
+
+  ds := coalesce(s.daily_state, '{}'::jsonb);
+  if (ds ->> 'date') is distinct from today_text then
+    ds := jsonb_build_object('date', today_text, 'cups', 0, 'taps', 0, 'upgrades', 1, 'claimedIds', '[]'::jsonb, 'bonusClaimed', false);
+  else
+    ds := jsonb_set(ds, '{upgrades}', to_jsonb(coalesce((ds ->> 'upgrades')::integer, 0) + 1));
+  end if;
+
+  perform set_config('eskopi.trusted_rpc', '1', true);
+
+  update eskopi.saves
+  set
+    bcoin_balance = s.bcoin_balance - cost,
+    upgrades = next_upgrades,
+    upgrade_levels = next_levels,
+    daily_state = ds,
+    updated_at = now()
+  where user_id = uid
+  returning * into s;
+
+  perform set_config('eskopi.trusted_rpc', '0', true);
+
+  return jsonb_build_object(
+    'bcoin_balance', s.bcoin_balance,
+    'upgrades', s.upgrades,
+    'upgrade_levels', s.upgrade_levels,
+    'daily_state', s.daily_state,
+    'next_level', next_lvl
+  );
+end;
+$$;
+
+-- RPC Server Resmi: Buka / Naik Level Cabang Franchise
+drop function if exists eskopi.buy_branch(text);
+create or replace function eskopi.buy_branch(branch_id text)
+returns jsonb
+language plpgsql
+security definer set search_path = eskopi, public
+as $$
+declare
+  uid uuid := auth.uid();
+  s record;
+  base_cost integer;
+  curr_lvl integer;
+  next_lvl integer;
+  cost bigint;
+  next_branches jsonb;
+  ds jsonb;
+  today_text text := to_char((now() at time zone 'Asia/Jakarta')::date, 'YYYY-MM-DD');
+begin
+  if uid is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  base_cost := case branch_id
+    when 'residential' then 1500
+    when 'park' then 5000
+    when 'office' then 18000
+    when 'mall' then 60000
+    when 'smallstore' then 200000
+    when 'bigstore' then 650000
+    else null
+  end;
+  if base_cost is null then
+    raise exception 'Cabang tidak dikenal';
+  end if;
+
+  select * into s from eskopi.saves where user_id = uid for update;
+  if not found then
+    raise exception 'Save data tidak ditemukan';
+  end if;
+
+  if not (coalesce(s.unlocked_locations, '["residential"]'::jsonb) ? branch_id) then
+    raise exception 'Lokasi cabang belum terbuka';
+  end if;
+
+  curr_lvl := coalesce((s.branches ->> branch_id)::integer, 0);
+  if curr_lvl >= 10 then
+    raise exception 'Cabang sudah level maksimal';
+  end if;
+
+  cost := round(base_cost * power(1.6, curr_lvl))::bigint;
+  if s.bcoin_balance < cost then
+    raise exception 'BCoin tidak cukup (butuh %)', cost;
+  end if;
+
+  next_lvl := curr_lvl + 1;
+  next_branches := jsonb_set(coalesce(s.branches, '{}'::jsonb), array[branch_id], to_jsonb(next_lvl));
+
+  ds := coalesce(s.daily_state, '{}'::jsonb);
+  if (ds ->> 'date') is distinct from today_text then
+    ds := jsonb_build_object('date', today_text, 'cups', 0, 'taps', 0, 'upgrades', 1, 'claimedIds', '[]'::jsonb, 'bonusClaimed', false);
+  else
+    ds := jsonb_set(ds, '{upgrades}', to_jsonb(coalesce((ds ->> 'upgrades')::integer, 0) + 1));
+  end if;
+
+  perform set_config('eskopi.trusted_rpc', '1', true);
+
+  update eskopi.saves
+  set
+    bcoin_balance = s.bcoin_balance - cost,
+    branches = next_branches,
+    daily_state = ds,
+    updated_at = now()
+  where user_id = uid
+  returning * into s;
+
+  perform set_config('eskopi.trusted_rpc', '0', true);
+
+  return jsonb_build_object(
+    'bcoin_balance', s.bcoin_balance,
+    'branches', s.branches,
+    'daily_state', s.daily_state,
+    'next_level', next_lvl
+  );
+end;
+$$;
+
+-- RPC Server Resmi: Buka Lokasi Kedai Baru
+drop function if exists eskopi.unlock_location(text);
+create or replace function eskopi.unlock_location(loc_id text)
+returns jsonb
+language plpgsql
+security definer set search_path = eskopi, public
+as $$
+declare
+  uid uuid := auth.uid();
+  s record;
+  unlock_cost bigint;
+  rent_cost bigint;
+  req_rep numeric;
+  req_cups bigint;
+  total_upfront bigint;
+begin
+  if uid is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  if loc_id = 'park' then
+    unlock_cost := 600; rent_cost := 40; req_rep := 35; req_cups := 250;
+  elsif loc_id = 'office' then
+    unlock_cost := 3500; rent_cost := 110; req_rep := 50; req_cups := 1500;
+  elsif loc_id = 'mall' then
+    unlock_cost := 15000; rent_cost := 260; req_rep := 65; req_cups := 6000;
+  elsif loc_id = 'smallstore' then
+    unlock_cost := 60000; rent_cost := 600; req_rep := 78; req_cups := 20000;
+  elsif loc_id = 'bigstore' then
+    unlock_cost := 220000; rent_cost := 1400; req_rep := 88; req_cups := 50000;
+  else
+    raise exception 'Lokasi tidak valid untuk dibuka';
+  end if;
+
+  select * into s from eskopi.saves where user_id = uid for update;
+  if not found then
+    raise exception 'Save data tidak ditemukan';
+  end if;
+
+  if coalesce(s.unlocked_locations, '["residential"]'::jsonb) ? loc_id then
+    raise exception 'Lokasi sudah terbuka';
+  end if;
+
+  if s.reputation < req_rep then
+    raise exception 'Reputasi minimal % persen untuk membuka lokasi ini', req_rep;
+  end if;
+  if s.total_cups_sold < req_cups then
+    raise exception 'Penjualan minimal % gelas untuk membuka lokasi ini', req_cups;
+  end if;
+
+  total_upfront := unlock_cost + rent_cost;
+  if s.bcoin_balance < total_upfront then
+    raise exception 'BCoin tidak cukup (butuh %)', total_upfront;
+  end if;
+
+  perform set_config('eskopi.trusted_rpc', '1', true);
+
+  update eskopi.saves
+  set
+    bcoin_balance = s.bcoin_balance - total_upfront,
+    location_id = loc_id,
+    unlocked_locations = coalesce(s.unlocked_locations, '["residential"]'::jsonb) || to_jsonb(loc_id),
+    updated_at = now()
+  where user_id = uid
+  returning * into s;
+
+  perform set_config('eskopi.trusted_rpc', '0', true);
+
+  return jsonb_build_object(
+    'bcoin_balance', s.bcoin_balance,
+    'location_id', s.location_id,
+    'unlocked_locations', s.unlocked_locations
+  );
+end;
+$$;
+
+-- RPC Server Resmi: Klaim Misi Harian (cups / taps / upgrades)
+drop function if exists eskopi.claim_daily_quest(text);
+create or replace function eskopi.claim_daily_quest(quest_id text)
+returns jsonb
+language plpgsql
+security definer set search_path = eskopi, public
+as $$
+declare
+  uid uuid := auth.uid();
+  s record;
+  ds jsonb;
+  today_text text := to_char((now() at time zone 'Asia/Jakarta')::date, 'YYYY-MM-DD');
+  target_val integer;
+  base_bcoin integer;
+  loc_lvl integer;
+  bcoin_gain bigint;
+begin
+  if uid is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  if quest_id = 'cups' then
+    target_val := 100; base_bcoin := 350;
+  elsif quest_id = 'taps' then
+    target_val := 40; base_bcoin := 250;
+  elsif quest_id = 'upgrades' then
+    target_val := 2; base_bcoin := 500;
+  else
+    raise exception 'Misi harian tidak dikenal';
+  end if;
+
+  select * into s from eskopi.saves where user_id = uid for update;
+  if not found then
+    raise exception 'Save data tidak ditemukan';
+  end if;
+
+  ds := coalesce(s.daily_state, '{}'::jsonb);
+  if coalesce(ds ->> 'date', '') <> today_text then
+    raise exception 'Progres misi harian hari ini belum tercatat';
+  end if;
+  if coalesce(ds -> 'claimedIds', '[]'::jsonb) @> to_jsonb(quest_id) then
+    raise exception 'Misi harian sudah diklaim';
+  end if;
+  if coalesce((ds ->> quest_id)::integer, 0) < target_val then
+    raise exception 'Target misi harian belum tercapai';
+  end if;
+
+  loc_lvl := case coalesce(s.location_id, 'residential')
+    when 'bigstore' then 6
+    when 'smallstore' then 5
+    when 'mall' then 4
+    when 'office' then 3
+    when 'park' then 2
+    else 1
+  end;
+  bcoin_gain := round(base_bcoin * loc_lvl * (1 + coalesce(s.prestige_level, 0) * 0.5))::bigint;
+  ds := jsonb_set(ds, '{claimedIds}', coalesce(ds -> 'claimedIds', '[]'::jsonb) || to_jsonb(quest_id));
+
+  perform set_config('eskopi.trusted_rpc', '1', true);
+
+  update eskopi.saves
+  set
+    bcoin_balance = s.bcoin_balance + bcoin_gain,
+    total_profit = s.total_profit + bcoin_gain,
+    daily_state = ds,
+    updated_at = now()
+  where user_id = uid
+  returning * into s;
+
+  perform set_config('eskopi.trusted_rpc', '0', true);
+
+  return jsonb_build_object(
+    'bcoin_balance', s.bcoin_balance,
+    'total_profit', s.total_profit,
+    'daily_state', s.daily_state,
+    'bcoin_gain', bcoin_gain
+  );
+end;
+$$;
+
+revoke all on function eskopi.buy_upgrade(text) from public;
+revoke all on function eskopi.buy_branch(text) from public;
+revoke all on function eskopi.unlock_location(text) from public;
+revoke all on function eskopi.claim_daily_quest(text) from public;
+
+grant execute on function eskopi.buy_upgrade(text) to authenticated;
+grant execute on function eskopi.buy_branch(text) to authenticated;
+grant execute on function eskopi.unlock_location(text) to authenticated;
+grant execute on function eskopi.claim_daily_quest(text) to authenticated;
 
 -- Migrasi kolom saldo & penjualan ke bigint (mencegah int4 overflow pada progresi 12 bulan)
 drop function if exists eskopi.get_leaderboard();
