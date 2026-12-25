@@ -43,7 +43,7 @@ export function UsernameModal({ open, onSave }: UsernameModalProps) {
           <p className="mt-1 text-xs leading-relaxed text-slate-400">
             Gunakan huruf kecil &amp; angka saja (3–20 karakter, tanpa spasi/tanda baca).{' '}
             <strong className="text-amber-300">
-              Username bersifat permanen untuk seluruh game sgun-core.
+              Username bersifat permanen dan tidak dapat diganti.
             </strong>
           </p>
         </div>

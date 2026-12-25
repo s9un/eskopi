@@ -166,8 +166,8 @@ export function AuthModal({ open, onClose }: AuthModalProps) {
           </div>
           <h2 className="font-display mt-3 text-base font-bold text-amber-300">MASUK KE ES KOPI</h2>
           <p className="mt-1 text-xs leading-relaxed text-slate-400">
-            Gunakan akun Google (terhubung ke sgun-core) untuk menyimpan progres kedai es kopi, saldo
-            BEANS & BCoin, serta bersaing di Leaderboard.
+            Simpan progres kedai es kopi, saldo BEANS &amp; BCoin Anda secara otomatis di cloud agar
+            bisa diakses dari perangkat mana saja.
           </p>
         </div>
 
