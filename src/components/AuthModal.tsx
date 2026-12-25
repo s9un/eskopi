@@ -1,15 +1,127 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { LogIn, X } from 'lucide-react';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
+
+const GOOGLE_CLIENT_ID = (
+  (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined) ?? ''
+).trim();
 
 interface AuthModalProps {
   open: boolean;
   onClose: () => void;
 }
 
+declare global {
+  interface Window {
+    google?: {
+      accounts?: {
+        id?: {
+          initialize: (config: Record<string, unknown>) => void;
+          renderButton: (el: HTMLElement, opts: Record<string, unknown>) => void;
+        };
+      };
+    };
+  }
+}
+
+async function createGoogleNoncePair(): Promise<{ rawNonce: string; hashedNonce: string }> {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  const rawNonce = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rawNonce));
+  const hashedNonce = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+  return { rawNonce, hashedNonce };
+}
+
 export function AuthModal({ open, onClose }: AuthModalProps) {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [gisReady, setGisReady] = useState(false);
+  const [gisFailed, setGisFailed] = useState(false);
+  const btnRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    if (!open || !isSupabaseConfigured || !supabase || !GOOGLE_CLIENT_ID) return;
+    const client = supabase;
+    let cancelled = false;
+
+    const loadGis = () =>
+      new Promise<void>((resolve, reject) => {
+        if (window.google?.accounts?.id) return resolve();
+        const existing = document.querySelector<HTMLScriptElement>(
+          'script[src="https://accounts.google.com/gsi/client"]'
+        );
+        if (existing) {
+          existing.addEventListener('load', () => resolve(), { once: true });
+          existing.addEventListener('error', () => reject(new Error('GIS failed')), { once: true });
+          return;
+        }
+        const script = document.createElement('script');
+        script.src = 'https://accounts.google.com/gsi/client';
+        script.async = true;
+        script.defer = true;
+        script.onload = () => resolve();
+        script.onerror = () => reject(new Error('GIS failed'));
+        document.head.appendChild(script);
+      });
+
+    (async () => {
+      try {
+        await loadGis();
+        const { rawNonce, hashedNonce } = await createGoogleNoncePair();
+        if (cancelled || !btnRef.current || !window.google?.accounts?.id) return;
+        btnRef.current.innerHTML = '';
+        window.google.accounts.id.initialize({
+          client_id: GOOGLE_CLIENT_ID,
+          ux_mode: 'popup',
+          context: 'signin',
+          nonce: hashedNonce,
+          callback: async (response: { credential?: string }) => {
+            if (!response.credential) {
+              setErrorMsg('Login Google dibatalkan atau gagal mendapatkan token.');
+              return;
+            }
+            setErrorMsg(null);
+            setLoading(true);
+            const { error } = await client.auth.signInWithIdToken({
+              provider: 'google',
+              token: response.credential,
+              nonce: rawNonce,
+            });
+            setLoading(false);
+            if (error) {
+              setErrorMsg(error.message);
+            } else {
+              onCloseRef.current();
+            }
+          },
+        });
+        window.google.accounts.id.renderButton(btnRef.current, {
+          type: 'standard',
+          theme: 'outline',
+          size: 'large',
+          shape: 'pill',
+          text: 'continue_with',
+          width: 300,
+          logo_alignment: 'center',
+          locale: 'id',
+        });
+        setGisReady(true);
+        setGisFailed(false);
+      } catch {
+        if (!cancelled) setGisFailed(true);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -66,17 +178,27 @@ export function AuthModal({ open, onClose }: AuthModalProps) {
             <code className="rounded bg-black/30 px-1">.env</code> untuk mengaktifkan login Google.
           </div>
         ) : (
-          <div className="mt-6 space-y-3">
-            <button
-              onClick={handleGoogleLogin}
-              disabled={loading}
-              className="pixel-btn flex w-full items-center justify-center gap-3 bg-amber-100 px-4 py-3 text-xs font-bold text-slate-950 disabled:opacity-60"
-            >
-              <span>{loading ? 'Menghubungkan...' : 'Lanjutkan dengan Google'}</span>
-            </button>
+          <div className="mt-6 flex flex-col items-center space-y-3">
+            {GOOGLE_CLIENT_ID && (
+              <div
+                ref={btnRef}
+                style={{ colorScheme: 'light' }}
+                className="flex min-h-[40px] w-[300px] justify-center overflow-hidden rounded-full"
+              />
+            )}
+
+            {(!GOOGLE_CLIENT_ID || gisFailed || !gisReady) && (
+              <button
+                onClick={handleGoogleLogin}
+                disabled={loading}
+                className="pixel-btn flex w-full items-center justify-center gap-3 bg-amber-100 px-4 py-3 text-xs font-bold text-slate-950 disabled:opacity-60"
+              >
+                <span>{loading ? 'Menghubungkan...' : 'Lanjutkan dengan Google'}</span>
+              </button>
+            )}
 
             {errorMsg && (
-              <p className="rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-center text-xs text-rose-300">
+              <p className="w-full rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-center text-xs text-rose-300">
                 {errorMsg}
               </p>
             )}
