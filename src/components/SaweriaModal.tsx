@@ -79,7 +79,10 @@ export function SaweriaModal({ open, username, onClose }: SaweriaModalProps) {
           <p className="font-semibold text-rose-200">Ketentuan Transaksi:</p>
           <ul className="mt-1 list-inside list-disc space-y-0.5 text-slate-400">
             <li>Konversi: Rp 1.000 = 100 BEANS (pembulatan ke bawah per Rp 10 = 1 BEANS).</li>
-            <li>Wajib menyertakan kode {noteCode} di Pesan/Dukungan.</li>
+            <li>
+              Wajib menyertakan kode {noteCode} di Pesan/Dukungan (huruf besar/kecil &amp; spasi
+              setelah &ldquo;:&rdquo; bebas).
+            </li>
             <li>Saldo BEANS bersifat digital dan non-refundable.</li>
           </ul>
         </div>
